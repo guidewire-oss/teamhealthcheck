@@ -56,6 +56,10 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 					VALUES ($1, 'Complete Flow Test Team', $2, 'monthly')
 				`, testTeamID, testLeadID)
 				Expect(err).NotTo(HaveOccurred())
+				// Remove the team when the spec ends: its memberships would otherwise give
+				// the seeded users a second context, and the sign-in chooser would
+				// appear for every later spec that logs in as them.
+				DeferCleanup(removeTeamFixture, testTeamID)
 
 				// Add the seeded member to the new team
 				_, err = db.Exec(`
@@ -352,6 +356,10 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 					ON CONFLICT (id) DO NOTHING
 				`, testTeamID, testLeadID)
 				Expect(err).NotTo(HaveOccurred())
+				// Remove the team when the spec ends: its memberships would otherwise give
+				// the seeded users a second context, and the sign-in chooser would
+				// appear for every later spec that logs in as them.
+				DeferCleanup(removeTeamFixture, testTeamID)
 
 				// Add members to team
 				for _, memberID := range memberIDs {

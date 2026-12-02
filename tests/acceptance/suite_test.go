@@ -563,3 +563,13 @@ func chooseTeamContext(page playwright.Page, teamID string) {
 	Expect(radio.Check()).To(Succeed())
 	Expect(page.Locator("button[type='submit']:has-text('Continue')").Click()).To(Succeed())
 }
+
+// removeTeamFixture deletes a team a spec created, with its sessions,
+// memberships and supervisors, so later specs see only the seeded teams.
+func removeTeamFixture(teamID string) {
+	_, _ = db.Exec(`DELETE FROM health_check_responses WHERE session_id IN (SELECT id FROM health_check_sessions WHERE team_id = $1)`, teamID)
+	_, _ = db.Exec(`DELETE FROM health_check_sessions WHERE team_id = $1`, teamID)
+	_, _ = db.Exec(`DELETE FROM team_members WHERE team_id = $1`, teamID)
+	_, _ = db.Exec(`DELETE FROM team_supervisors WHERE team_id = $1`, teamID)
+	_, _ = db.Exec(`DELETE FROM teams WHERE id = $1`, teamID)
+}
