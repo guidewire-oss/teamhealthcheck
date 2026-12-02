@@ -232,6 +232,43 @@
             ],
             "type": "object"
         },
+        "ContextDTO": {
+            "properties": {
+                "levelId": {
+                    "description": "effective hierarchy level of the session",
+                    "type": "string"
+                },
+                "role": {
+                    "description": "\"lead\", \"member\" or \"org\"",
+                    "type": "string"
+                },
+                "teamId": {
+                    "type": "string"
+                },
+                "teamName": {
+                    "type": "string"
+                },
+                "type": {
+                    "description": "\"team\" or \"org\"",
+                    "type": "string"
+                }
+            },
+            "type": "object"
+        },
+        "ContextsResponse": {
+            "properties": {
+                "active": {
+                    "$ref": "#/definitions/ContextDTO"
+                },
+                "contexts": {
+                    "items": {
+                        "$ref": "#/definitions/ContextDTO"
+                    },
+                    "type": "array"
+                }
+            },
+            "type": "object"
+        },
         "CreateActionItemRequest": {
             "properties": {
                 "assessmentPeriod": {
@@ -1172,6 +1209,40 @@
                 "code",
                 "code_verifier"
             ],
+            "type": "object"
+        },
+        "SelectContextRequest": {
+            "properties": {
+                "teamId": {
+                    "type": "string"
+                },
+                "type": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "type"
+            ],
+            "type": "object"
+        },
+        "SelectContextResponse": {
+            "properties": {
+                "accessToken": {
+                    "type": "string"
+                },
+                "context": {
+                    "$ref": "#/definitions/ContextDTO"
+                },
+                "expiresIn": {
+                    "type": "integer"
+                },
+                "refreshToken": {
+                    "type": "string"
+                },
+                "user": {
+                    "$ref": "#/definitions/UserDTO"
+                }
+            },
             "type": "object"
         },
         "SubmitHealthCheckRequest": {
@@ -3344,6 +3415,78 @@
                 "summary": "List distinct assessment periods",
                 "tags": [
                     "Health Checks"
+                ]
+            }
+        },
+        "/auth/context": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "description": "Validates the requested team against the user's current memberships and issues tokens scoped to that single context. Leadership in one team never grants leadership in another. Returns 403 when the user may not open the context.",
+                "parameters": [
+                    {
+                        "description": "Context to open",
+                        "in": "body",
+                        "name": "request",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/SelectContextRequest"
+                        }
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/SelectContextResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                },
+                "summary": "Open one team/role context",
+                "tags": [
+                    "Auth"
+                ]
+            }
+        },
+        "/auth/contexts": {
+            "get": {
+                "description": "Returns one choice per active team membership (Team Lead or User) plus one organization-wide choice for VP, Director, Manager and Admin. Roles are computed on the server from the database.",
+                "produces": [
+                    "application/json"
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/ContextsResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                },
+                "summary": "List the team/role contexts the user may open",
+                "tags": [
+                    "Auth"
                 ]
             }
         },
