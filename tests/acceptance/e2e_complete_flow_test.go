@@ -88,6 +88,11 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 				err = page.Locator("button[type='submit']").Click()
 				Expect(err).NotTo(HaveOccurred())
 
+				// e2e_demo belongs to the seeded team and this test's team, so sign-in
+				// shows the team/role chooser. Open E2E Team Alpha: the manager check
+				// below reads that team.
+				chooseTeamContext(page, "e2e_team1")
+
 				// Wait for redirect to home page (team members now go to /home first)
 				Eventually(func() string {
 					return page.URL()

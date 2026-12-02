@@ -41,6 +41,15 @@ var _ = Describe("E2E: Multi-Team Switcher", Label("e2e"), func() {
 		`, teamAID, teamBID, userID)
 		Expect(err).NotTo(HaveOccurred())
 
+		// The user leads both teams (team_members rows with team_role 'lead'),
+		// so sign-in offers one Team Lead context per team.
+		_, err = db.Exec(`
+			INSERT INTO team_members (team_id, user_id, team_role) VALUES
+			($1, $3, 'lead'),
+			($2, $3, 'lead')
+		`, teamAID, teamBID, userID)
+		Expect(err).NotTo(HaveOccurred())
+
 		// Seed health check sessions for each team
 		_, err = db.Exec(`
 			INSERT INTO health_check_sessions (id, team_id, user_id, date, assessment_period, completed) VALUES
@@ -126,59 +135,44 @@ var _ = Describe("E2E: Multi-Team Switcher", Label("e2e"), func() {
 		Expect(err).NotTo(HaveOccurred())
 	}
 
-	Describe("Dashboard team selector", func() {
-		It("should show team selector and switch between teams", func() {
+	// A lead of several teams no longer switches teams inside one session. Sign-in
+	// shows a chooser, and each choice opens a session scoped to that one team.
+	Describe("Team context chooser", func() {
+		It("should offer one Team Lead context per team and scope the dashboard to the chosen team", func() {
 			login()
 
-			By("Waiting for dashboard to load")
+			By("Verifying the chooser offers both teams")
+			for _, teamID := range []string{teamAID, teamBID} {
+				radio := page.Locator("input[name='context'][value='team:" + teamID + "']")
+				Eventually(func() bool {
+					visible, _ := radio.IsVisible()
+					return visible
+				}, 10*time.Second, 500*time.Millisecond).Should(BeTrue(), "chooser should list "+teamID)
+			}
+
+			By("Choosing the second team")
+			Expect(page.Locator("input[name='context'][value='team:" + teamBID + "']").Check()).To(Succeed())
+			Expect(page.Locator("button[type='submit']:has-text('Continue')").Click()).To(Succeed())
+
+			By("Landing on the Team Lead dashboard")
 			Eventually(func() string {
 				return page.URL()
 			}, 10*time.Second, 500*time.Millisecond).Should(ContainSubstring("/dashboard"))
 
-			By("Verifying team selector is visible")
-			selector := page.Locator("[data-testid='team-selector']")
-			Eventually(func() bool {
-				visible, _ := selector.IsVisible()
-				return visible
-			}, 10*time.Second, 500*time.Millisecond).Should(BeTrue())
-
-			By("Verifying selector has 2 options")
-			options := selector.Locator("option")
-			Eventually(func() int {
-				count, _ := options.Count()
-				return count
-			}, 5*time.Second, 500*time.Millisecond).Should(Equal(2))
-
-			By("Verifying current team is the first one")
-			selectedValue, err := selector.InputValue()
-			Expect(err).NotTo(HaveOccurred())
-			Expect(selectedValue).To(Equal(teamAID))
-
-			By("Switching to second team")
-			_, err = selector.SelectOption(playwright.SelectOptionValues{
-				Values: &[]string{teamBID},
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			By("Waiting for data to reload with new team")
-			Eventually(func() string {
-				val, _ := selector.InputValue()
-				return val
-			}, 5*time.Second, 500*time.Millisecond).Should(Equal(teamBID))
-
-			By("Verifying dashboard re-fetched data for team B")
-			// The loading indicator should disappear, confirming new data loaded
+			By("Verifying the session is scoped to one team, so there is no in-page team selector")
 			Eventually(func() bool {
 				loading := page.Locator("text=Loading...")
 				visible, _ := loading.IsVisible()
 				return visible
-			}, 5*time.Second, 500*time.Millisecond).Should(BeFalse())
+			}, 10*time.Second, 500*time.Millisecond).Should(BeFalse())
+			count, err := page.Locator("[data-testid='team-selector']").Count()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(count).To(Equal(0))
 		})
-	})
 
-	Describe("Survey team selector", func() {
-		It("should show team selector on survey page", func() {
+		It("should open the survey for the chosen team without an in-page team selector", func() {
 			login()
+			chooseTeamContext(page, teamAID)
 
 			By("Waiting for redirect")
 			Eventually(func() string {
@@ -196,43 +190,10 @@ var _ = Describe("E2E: Multi-Team Switcher", Label("e2e"), func() {
 			})
 			Expect(err).NotTo(HaveOccurred())
 
-			By("Verifying team selector is visible")
-			selector := page.Locator("[data-testid='team-selector']")
-			Eventually(func() bool {
-				visible, _ := selector.IsVisible()
-				return visible
-			}, 5*time.Second, 500*time.Millisecond).Should(BeTrue())
-
-			By("Verifying selector has 2 options")
-			options := selector.Locator("option")
-			count, _ := options.Count()
-			Expect(count).To(Equal(2))
-
-			By("Switching to second team")
-			_, err = selector.SelectOption(playwright.SelectOptionValues{
-				Values: &[]string{teamBID},
-			})
+			By("Verifying the session is scoped to one team, so there is no team selector")
+			count, err := page.Locator("[data-testid='team-selector']").Count()
 			Expect(err).NotTo(HaveOccurred())
-
-			By("Waiting for survey to reload after team switch")
-			// After switching, the survey reloads with the new team — wait for the loading to finish
-			Eventually(func() bool {
-				loading := page.Locator("text=Fetching your team information")
-				visible, _ := loading.IsVisible()
-				return visible
-			}, 5*time.Second, 500*time.Millisecond).Should(BeFalse())
-
-			By("Verifying survey resets (back to first dimension)")
-			err = page.Locator("text=Mission").WaitFor(playwright.LocatorWaitForOptions{
-				State:   playwright.WaitForSelectorStateVisible,
-				Timeout: playwright.Float(10000),
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			By("Verifying the team selector now shows team B")
-			newVal, err := selector.InputValue()
-			Expect(err).NotTo(HaveOccurred())
-			Expect(newVal).To(Equal(teamBID))
+			Expect(count).To(Equal(0))
 		})
 	})
 })

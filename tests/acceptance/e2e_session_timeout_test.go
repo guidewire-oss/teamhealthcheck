@@ -95,6 +95,9 @@ var _ = Describe("E2E: Session Timeout", Label("e2e"), func() {
 				`, DemoPasswordHash)
 				Expect(err).NotTo(HaveOccurred())
 
+				// Sign-in opens a team context, so the user needs exactly one team.
+				seedIsolatedTeamMembership("e2e_timeout_user")
+
 				By("Logging in")
 				_, err = page.Goto(frontendURL + "/login")
 				Expect(err).NotTo(HaveOccurred())
