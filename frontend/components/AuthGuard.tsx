@@ -3,6 +3,8 @@
 import { useEffect, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { getCurrentUser } from '@/lib/auth';
+import { subscribeContext } from '@/lib/context-sync';
+import { routeForLevel } from '@/lib/contexts';
 
 const PUBLIC_PATHS = ['/', '/login', '/auth/callback'];
 
@@ -10,6 +12,16 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const [authorized, setAuthorized] = useState(false);
+
+  // Follow other tabs: a context switch or logout elsewhere changes the shared
+  // session, so this tab must not keep showing the previous team.
+  useEffect(
+    () =>
+      subscribeContext((message) => {
+        window.location.assign(message.kind === 'logout' ? '/login' : routeForLevel(message.levelId));
+      }),
+    [],
+  );
 
   useEffect(() => {
     setAuthorized(false);

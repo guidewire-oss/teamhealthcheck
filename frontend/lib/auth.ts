@@ -1,6 +1,7 @@
 import Cookies from 'js-cookie';
 import type { User as DomainUser } from '@/lib/types';
 import { API_BASE_URL } from '@/lib/api/client';
+import { broadcastContext } from '@/lib/context-sync';
 
 /**
  * User type returned from API login
@@ -208,6 +209,7 @@ export const logout = async () => {
     // Ignore errors - clear local data regardless
   }
   clearAuthData();
+  broadcastContext({ kind: 'logout' });
 };
 
 /**

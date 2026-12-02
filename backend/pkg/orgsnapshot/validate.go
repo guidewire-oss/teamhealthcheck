@@ -88,7 +88,7 @@ func (s Snapshot) Validate() ValidationErrors {
 		errs = append(errs, ValidationError{
 			Entity:  EntitySnapshot,
 			Field:   "contractVersion",
-			Message: fmt.Sprintf("unsupported contract version %q; expected %q or %q", s.ContractVersion, ContractVersion, ContractVersionV11),
+			Message: fmt.Sprintf("unsupported contract version %q; expected %q, %q or %q", s.ContractVersion, ContractVersion, ContractVersionV11, ContractVersionV12),
 		})
 	}
 	if s.GeneratedAt.IsZero() {
@@ -190,12 +190,12 @@ func (s Snapshot) Validate() ValidationErrors {
 		}
 		if u.PodIQRole != nil {
 			switch {
-			case s.ContractVersion != ContractVersionV11:
+			case !SupportsPodIQRole(s.ContractVersion):
 				errs = append(errs, ValidationError{
 					Entity:     EntityUser,
 					Identifier: identifier,
 					Field:      "podiqRole",
-					Message:    fmt.Sprintf("podiqRole requires contractVersion %q", ContractVersionV11),
+					Message:    fmt.Sprintf("podiqRole requires contractVersion %q or %q", ContractVersionV11, ContractVersionV12),
 				})
 			case !ValidPodIQRole(*u.PodIQRole):
 				errs = append(errs, ValidationError{
@@ -277,6 +277,26 @@ func (s Snapshot) Validate() ValidationErrors {
 			})
 		} else {
 			membershipIDs[key] = true
+		}
+
+		if m.Role != nil {
+			switch {
+			case !SupportsMembershipRole(s.ContractVersion):
+				errs = append(errs, ValidationError{
+					Entity:     EntityMembership,
+					Identifier: identifier,
+					Field:      "role",
+					Message:    fmt.Sprintf("membership role requires contractVersion %q", ContractVersionV12),
+				})
+			case !ValidPodIQRole(*m.Role):
+				errs = append(errs, ValidationError{
+					Entity:     EntityMembership,
+					Identifier: identifier,
+					Field:      "role",
+					Message: fmt.Sprintf("membership role must be %q, %q or %q when present",
+						PodIQRoleL2, PodIQRoleL1, PodIQRoleDeveloper),
+				})
+			}
 		}
 
 		if !userIDs[m.UserID] {

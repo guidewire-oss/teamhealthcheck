@@ -68,25 +68,11 @@ function LoginPageContent() {
       }
 
       const data: LoginResponse = await response.json();
-      const user = data.user;
-
       // Store JWT tokens and user data using the auth module
       setAuthData(data);
 
-      // Route based on permissions
-      if (user.hierarchyLevel === 'admin' || user.hierarchyLevel === 'level-admin') {
-        // Admins go to admin dashboard
-        router.push('/admin');
-      } else if (user.hierarchyLevel === 'level-1' || user.hierarchyLevel === 'level-2' || user.hierarchyLevel === 'level-3') {
-        // VPs, Directors, Managers go to manager dashboard
-        router.push('/manager');
-      } else if (user.hierarchyLevel === 'level-4') {
-        // Team leads go to dashboard (their own team view)
-        router.push('/dashboard');
-      } else {
-        // Team members (level-5) go to home page with survey history
-        router.push('/home');
-      }
+      // Choose a team/role context before opening any dashboard.
+      router.push('/auth/select-context');
     } catch (err) {
       setError('Unable to connect. Please try again later.');
     }

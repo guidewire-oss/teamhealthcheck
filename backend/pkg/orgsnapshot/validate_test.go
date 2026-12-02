@@ -593,7 +593,7 @@ func TestValidate_TooLongIDIsIdentifiedByPositionNotEchoedInFull(t *testing.T) {
 }
 
 func TestValidate_ContractVersions(t *testing.T) {
-	for _, version := range []string{orgsnapshot.ContractVersion, orgsnapshot.ContractVersionV11} {
+	for _, version := range []string{orgsnapshot.ContractVersion, orgsnapshot.ContractVersionV11, orgsnapshot.ContractVersionV12} {
 		snap := validSnapshot()
 		snap.ContractVersion = version
 		if errs := snap.Validate(); len(errs) != 0 {
@@ -601,9 +601,9 @@ func TestValidate_ContractVersions(t *testing.T) {
 		}
 	}
 	snap := validSnapshot()
-	snap.ContractVersion = "1.2"
+	snap.ContractVersion = "1.3"
 	if errs := snap.Validate(); len(errs) != 1 || errs[0].Field != "contractVersion" {
-		t.Fatalf("expected one contractVersion error for 1.2, got %+v", errs)
+		t.Fatalf("expected one contractVersion error for 1.3, got %+v", errs)
 	}
 }
 
@@ -648,5 +648,49 @@ func TestSnapshotJSON_PodIQRole(t *testing.T) {
 	}
 	if snap.Users[1].PodIQRole != nil || snap.Users[2].PodIQRole != nil {
 		t.Errorf("absent and null podiqRole must be nil")
+	}
+}
+
+func TestValidate_MembershipRole(t *testing.T) {
+	withRole := func(version string, role *string) orgsnapshot.Snapshot {
+		snap := validSnapshot()
+		snap.ContractVersion = version
+		snap.Memberships[0].Role = role
+		return snap
+	}
+
+	for _, role := range []string{"L2", "L1", "Developer"} {
+		if errs := withRole(orgsnapshot.ContractVersionV12, stringPtr(role)).Validate(); len(errs) != 0 {
+			t.Errorf("role %q on v1.2: expected no errors, got %+v", role, errs)
+		}
+	}
+	if errs := withRole(orgsnapshot.ContractVersionV12, nil).Validate(); len(errs) != 0 {
+		t.Errorf("v1.2 without membership role: expected no errors, got %+v", errs)
+	}
+
+	for _, role := range []string{"", "l1", "L3", "Lead", " L1"} {
+		errs := withRole(orgsnapshot.ContractVersionV12, stringPtr(role)).Validate()
+		if len(errs) != 1 || errs[0].Field != "role" || errs[0].Entity != orgsnapshot.EntityMembership {
+			t.Errorf("role %q on v1.2: expected one membership role error, got %+v", role, errs)
+		}
+	}
+
+	for _, version := range []string{orgsnapshot.ContractVersion, orgsnapshot.ContractVersionV11} {
+		errs := withRole(version, stringPtr("L1")).Validate()
+		if len(errs) != 1 || errs[0].Field != "role" {
+			t.Errorf("membership role on v%s: expected one role error, got %+v", version, errs)
+		}
+	}
+}
+
+func TestTeamRoleForMembershipRole(t *testing.T) {
+	cases := map[string]string{"L1": orgsnapshot.TeamRoleLead, "L2": orgsnapshot.TeamRoleManager, "Developer": orgsnapshot.TeamRoleMember}
+	for role, want := range cases {
+		if got := orgsnapshot.TeamRoleForMembershipRole(stringPtr(role)); got != want {
+			t.Errorf("role %q: got %q, want %q", role, got, want)
+		}
+	}
+	if got := orgsnapshot.TeamRoleForMembershipRole(nil); got != orgsnapshot.TeamRoleMember {
+		t.Errorf("nil role: got %q, want member", got)
 	}
 }

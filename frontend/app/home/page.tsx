@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { getCurrentUser, logout, authenticatedFetch } from '@/lib/auth';
+import SwitchContextLink from '@/components/SwitchContextLink';
 import { HEALTH_DIMENSIONS } from '@/lib/data';
 import { API_BASE_URL } from '@/lib/api/client';
 import { getOrgConfig, getHierarchyLevel } from '@/lib/org-config';
@@ -332,6 +333,7 @@ export default function MemberHomePage() {
                     <BookOpen className="h-4 w-4" />
                     <span>Docs</span>
                   </a>
+                  <SwitchContextLink variant="menu" />
                   <button
                     data-testid="logout-button"
                     onClick={handleLogout}

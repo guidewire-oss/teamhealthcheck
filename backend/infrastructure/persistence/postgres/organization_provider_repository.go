@@ -984,6 +984,13 @@ func reconcileSnapshotMemberships(ctx context.Context, tx *sql.Tx, in orgprovide
 		membersByTeam[m.TeamID] = append(membersByTeam[m.TeamID], m.UserID)
 	}
 
+	// Team role per (team, user). A membership without an explicit L1 role is a
+	// plain member: leadership is never derived from the user's global level.
+	teamRoles := make(map[string]string, len(in.Snapshot.Memberships))
+	for _, m := range in.Snapshot.Memberships {
+		teamRoles[m.TeamID+"\x00"+m.UserID] = orgsnapshot.TeamRoleForMembershipRole(m.Role)
+	}
+
 	for teamID, members := range membersByTeam {
 		result.MembershipsSynced += len(members)
 
@@ -1021,6 +1028,16 @@ func reconcileSnapshotMemberships(ctx context.Context, tx *sql.Tx, in orgprovide
 			}
 			if n, err := res.RowsAffected(); err == nil {
 				result.MembershipsAdded += int(n)
+			}
+
+			// Written separately from the insert so MembershipsAdded keeps
+			// counting only real membership changes. The role guard makes an
+			// identical second sync write nothing.
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE team_members SET team_role = $3
+				WHERE team_id = $1 AND user_id = $2 AND team_role <> $3
+			`, teamID, userID, teamRoles[teamID+"\x00"+userID]); err != nil {
+				return fmt.Errorf("failed to set team role of user %q in team %q: %w", userID, teamID, err)
 			}
 		}
 	}

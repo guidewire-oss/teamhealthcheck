@@ -61,16 +61,8 @@ function CallbackHandler() {
         const loginData: LoginResponse = data;
         setAuthData(loginData);
 
-        const { hierarchyLevel } = loginData.user;
-        if (hierarchyLevel === 'admin' || hierarchyLevel === 'level-admin') {
-          router.replace('/admin');
-        } else if (['level-1', 'level-2', 'level-3'].includes(hierarchyLevel)) {
-          router.replace('/manager');
-        } else if (hierarchyLevel === 'level-4') {
-          router.replace('/dashboard');
-        } else {
-          router.replace('/home');
-        }
+        // Choose a team/role context before opening any dashboard.
+        router.replace('/auth/select-context');
       } catch {
         setError('Network error during authentication. Please try again.');
       }

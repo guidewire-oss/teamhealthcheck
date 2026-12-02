@@ -21,6 +21,18 @@ type AuthHandler struct {
 	userRepo   user.Repository
 	orgRepo    organization.Repository
 	jwtService *services.JWTService
+	// contexts is nil unless team contexts are enabled; a refresh token that
+	// carries a context then fails closed instead of dropping it.
+	contexts *services.TeamContextService
+}
+
+// canTakeSurveyAt reports whether the given hierarchy level may take surveys.
+func canTakeSurveyAt(ctx context.Context, orgRepo organization.Repository, levelID string) bool {
+	if levelID == "" {
+		return false
+	}
+	level, err := orgRepo.FindHierarchyLevelByID(ctx, levelID)
+	return err == nil && level.Permissions.CanTakeSurvey
 }
 
 // NewAuthHandler creates a new AuthHandler
@@ -232,7 +244,7 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 	}
 
 	// Validate refresh token
-	userID, err := h.jwtService.ValidateRefreshToken(req.RefreshToken)
+	userID, active, err := h.jwtService.ValidateRefreshTokenContext(req.RefreshToken)
 	if err != nil {
 		reason := "invalid_refresh_token"
 		details := "Refresh token failed validation"
@@ -273,16 +285,41 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 	}
 
 	teamIds := collectTeamIDs(ctx, h.userRepo, usr.ID)
+	level := usr.HierarchyLevelID
+
+	// A session opened in a team context keeps it across refresh, but only while
+	// the database still grants it. A downgrade or removal ends the session so
+	// the user must pick again, instead of silently keeping the old access.
+	if active.Type != "" {
+		resolved, rerr := services.Context{}, services.ErrContextNotAllowed
+		if h.contexts != nil {
+			resolved, rerr = h.contexts.Resolve(ctx, usr.ID, usr.HierarchyLevelID, active)
+		}
+		if rerr != nil {
+			telemetry.RecordTokenRefresh(ctx, false, "context_no_longer_valid")
+			log.Auth("token_refresh").
+				UserID(usr.ID).
+				IP(clientIP).
+				RequestID(requestID).
+				Endpoint(endpoint).
+				Reason("context_no_longer_valid").
+				Details("Team context in refresh token is no longer granted").
+				Failure()
+			dto.RespondError(c, http.StatusUnauthorized, "Your access to this team changed. Please sign in again.")
+			return
+		}
+		level, teamIds = services.SessionScope(resolved, teamIds)
+		active = resolved.Active()
+	}
 
 	// Generate new access token
-	newAccessToken, err := h.jwtService.RefreshAccessToken(
-		ctx,
-		req.RefreshToken,
+	newAccessToken, err := h.jwtService.IssueAccessToken(
 		usr.ID,
 		usr.Username,
 		usr.Email,
-		usr.HierarchyLevelID,
+		level,
 		teamIds,
+		active,
 	)
 	if err != nil {
 		telemetry.RecordTokenRefresh(ctx, false, "token_generation_failed")
