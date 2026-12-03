@@ -22,6 +22,26 @@ interface Envelope {
   message: ContextMessage;
 }
 
+// The channel is shared by everything on this origin, so nothing arriving on it
+// is trusted: a payload that is not exactly an envelope holding a known message
+// is ignored, never handed to a handler that reads message.kind.
+function isContextMessage(value: unknown): value is ContextMessage {
+  if (typeof value !== 'object' || value === null) return false;
+  const m = value as Record<string, unknown>;
+  if (m.kind === 'logout') return true;
+  return (
+    m.kind === 'switched' &&
+    typeof m.levelId === 'string' &&
+    (m.teamId === undefined || typeof m.teamId === 'string')
+  );
+}
+
+function isEnvelope(value: unknown): value is Envelope {
+  if (typeof value !== 'object' || value === null) return false;
+  const e = value as Record<string, unknown>;
+  return typeof e.from === 'string' && isContextMessage(e.message);
+}
+
 function open(): BroadcastChannel | null {
   if (typeof BroadcastChannel === 'undefined') return null;
   try {
@@ -42,9 +62,11 @@ export function broadcastContext(message: ContextMessage): void {
 export function subscribeContext(handler: (message: ContextMessage) => void): () => void {
   const channel = open();
   if (!channel) return () => {};
-  channel.onmessage = (event: MessageEvent<Envelope>) => {
-    if (!event.data || event.data.from === TAB_ID) return; // our own broadcast
-    handler(event.data.message);
+  channel.onmessage = (event: MessageEvent<unknown>) => {
+    const data = event.data;
+    if (!isEnvelope(data)) return; // malformed or foreign payload
+    if (data.from === TAB_ID) return; // our own broadcast
+    handler(data.message);
   };
   return () => channel.close();
 }

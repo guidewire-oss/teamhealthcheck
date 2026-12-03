@@ -34,10 +34,26 @@ describe('ending the shared session tells other tabs', () => {
     expect(broadcastContext).toHaveBeenCalledWith({ kind: 'logout' });
   });
 
-  it('a refresh that fails on the network also broadcasts', async () => {
+  it('a refresh refused as forbidden also clears and broadcasts', async () => {
+    fetchMock.mockResolvedValue({ ok: false, status: 403 });
+    await expect(refreshAccessToken()).resolves.toBeNull();
+    expect(localStorage.getItem('refreshToken')).toBeNull();
+    expect(broadcastContext).toHaveBeenCalledWith({ kind: 'logout' });
+  });
+
+  it.each([400, 429, 500, 502, 503])('a %i from refresh keeps the session and broadcasts nothing', async (status) => {
+    fetchMock.mockResolvedValue({ ok: false, status });
+    await expect(refreshAccessToken()).resolves.toBeNull();
+    expect(localStorage.getItem('accessToken')).toBe('a');
+    expect(localStorage.getItem('refreshToken')).toBe('r');
+    expect(broadcastContext).not.toHaveBeenCalled();
+  });
+
+  it('a refresh that fails on the network keeps the session and broadcasts nothing', async () => {
     fetchMock.mockRejectedValue(new Error('offline'));
     await expect(refreshAccessToken()).resolves.toBeNull();
-    expect(broadcastContext).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('refreshToken')).toBe('r');
+    expect(broadcastContext).not.toHaveBeenCalled();
   });
 
   it('a successful refresh keeps the session and broadcasts nothing', async () => {

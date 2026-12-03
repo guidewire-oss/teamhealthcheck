@@ -103,8 +103,12 @@ export const refreshAccessToken = async (): Promise<string | null> => {
     });
 
     if (!response.ok) {
-      // Refresh failed - clear auth data
-      clearAuthData();
+      // Only a refusal of the refresh token itself ends the shared session. A 5xx
+      // (for example a failed team-role lookup, which the backend answers with 500
+      // on purpose) says nothing about access, so keep the tokens for a retry.
+      if (response.status === 401 || response.status === 403) {
+        clearAuthData();
+      }
       return null;
     }
 
@@ -112,7 +116,7 @@ export const refreshAccessToken = async (): Promise<string | null> => {
     localStorage.setItem(ACCESS_TOKEN_KEY, data.accessToken);
     return data.accessToken;
   } catch {
-    clearAuthData();
+    // Network failure: the server never answered, so the session is unchanged.
     return null;
   }
 };
