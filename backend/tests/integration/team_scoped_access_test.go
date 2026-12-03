@@ -77,6 +77,21 @@ var _ = Describe("Integration: team-scoped roles and contexts", func() {
 		Expect(err).NotTo(HaveOccurred())
 	}
 
+	syncOrgWide := func(version, level string, memberships []orgsnapshot.Membership) {
+		snap := &orgsnapshot.Snapshot{
+			ContractVersion: version, SnapshotType: orgsnapshot.TypePartial,
+			GeneratedAt: time.Now().UTC(),
+			Users:       []orgsnapshot.User{{ID: "ts-org", Username: "ts-org", DisplayName: "Org", Email: "ts-org@test.com", HierarchyLevelID: level}},
+			Teams:       []orgsnapshot.Team{{ID: "ts-a", Name: "Pod A"}, {ID: "ts-b", Name: "Pod B"}},
+			Memberships: memberships,
+		}
+		service := services.NewOrganizationSyncService(
+			postgres.NewOrganizationProviderRepository(db), podLeadFetcher{snapshot: snap},
+			postgres.NewUserRepository(db), postgres.NewTeamRepository(db))
+		_, err := service.Sync(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+	}
+
 	Describe("sync persistence", func() {
 		It("stores the role per team, not per person", func() {
 			syncMemberships(orgsnapshot.ContractVersionV12, []orgsnapshot.Membership{
@@ -101,6 +116,28 @@ var _ = Describe("Integration: team-scoped roles and contexts", func() {
 		It("treats a membership without a role as a plain member", func() {
 			syncMemberships(orgsnapshot.ContractVersion, []orgsnapshot.Membership{{UserID: "ts-dual", TeamID: "ts-a"}})
 			Expect(roleOf("ts-a", "ts-dual")).To(Equal("member"))
+		})
+
+		It("stores an org-wide user's pods as manager unless the snapshot names them a Developer there", func() {
+			memberships := []orgsnapshot.Membership{
+				{UserID: "ts-org", TeamID: "ts-a"},
+				{UserID: "ts-org", TeamID: "ts-b", Role: str("Developer")},
+			}
+			syncOrgWide(orgsnapshot.ContractVersionV12, "level-1", memberships)
+			Expect(roleOf("ts-a", "ts-org")).To(Equal("manager"))
+			Expect(roleOf("ts-b", "ts-org")).To(Equal("member"))
+
+			syncOrgWide(orgsnapshot.ContractVersionV12, "level-1", memberships)
+			Expect(roleOf("ts-a", "ts-org")).To(Equal("manager"))
+			Expect(roleOf("ts-b", "ts-org")).To(Equal("member"))
+		})
+
+		It("gives an org-wide user no pod dashboard from a snapshot without per-pod roles", func() {
+			syncOrgWide(orgsnapshot.ContractVersionV11, "level-3", []orgsnapshot.Membership{
+				{UserID: "ts-org", TeamID: "ts-a"}, {UserID: "ts-org", TeamID: "ts-b"},
+			})
+			Expect(roleOf("ts-a", "ts-org")).To(Equal("manager"))
+			Expect(roleOf("ts-b", "ts-org")).To(Equal("manager"))
 		})
 
 		It("downgrades a lead on the next sync and is stable on a repeat", func() {

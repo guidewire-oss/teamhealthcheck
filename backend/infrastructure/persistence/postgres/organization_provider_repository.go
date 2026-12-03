@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/agopalakrishnan/teams360/backend/application/services"
 	"github.com/agopalakrishnan/teams360/backend/domain/orgprovider"
 	"github.com/agopalakrishnan/teams360/backend/domain/orgsyncrun"
 	"github.com/agopalakrishnan/teams360/backend/pkg/orgsnapshot"
@@ -258,6 +259,11 @@ func (r *OrganizationProviderRepository) ApplySnapshot(ctx context.Context, in o
 	}
 	// Truly last: a valid podiqRole is the final level decision for its user.
 	if err := applyPodIQRoleLevels(ctx, tx, in, currentProtectedUserIDSet, track); err != nil {
+		return nil, err
+	}
+	// After the final levels: an org-wide user's pod rows without an explicit
+	// Developer role add nothing to the organization dashboard they already have.
+	if err := applyOrgWideMemberRoles(ctx, tx, in); err != nil {
 		return nil, err
 	}
 	track.finish(result)
@@ -818,6 +824,37 @@ func applyPodIQRoleLevels(ctx context.Context, tx *sql.Tx, in orgprovider.ApplyI
 		`, pq.Array(ids), level); err != nil {
 			return fmt.Errorf("failed to apply podiqRole level %s: %w", level, err)
 		}
+	}
+	return nil
+}
+
+// applyOrgWideMemberRoles marks the pod rows of org-wide users (VP, Director,
+// Manager, Admin) as 'manager' unless the snapshot names them a Developer in
+// that pod. 'manager' is covered by their organization context, so sign-in does
+// not offer them a "User dashboard" for a pod where they are not a developer.
+// It runs after the final levels are known, because a user's role-derived level
+// decides whether they are org-wide. Only rows still stored as 'member' are
+// written, so a repeat sync changes nothing.
+func applyOrgWideMemberRoles(ctx context.Context, tx *sql.Tx, in orgprovider.ApplyInput) error {
+	var devTeams, devUsers []string
+	for _, m := range in.Snapshot.Memberships {
+		if m.Role != nil && *m.Role == orgsnapshot.PodIQRoleDeveloper {
+			devTeams = append(devTeams, m.TeamID)
+			devUsers = append(devUsers, m.UserID)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE team_members tm SET team_role = $1
+		FROM users u
+		WHERE u.id = tm.user_id
+		  AND u.hierarchy_level_id = ANY($2)
+		  AND tm.team_role = $3
+		  AND NOT EXISTS (
+		      SELECT 1 FROM unnest($4::text[], $5::text[]) AS d(team_id, user_id)
+		      WHERE d.team_id = tm.team_id AND d.user_id = tm.user_id)
+	`, orgsnapshot.TeamRoleManager, pq.Array(services.OrgWideLevelIDs()), orgsnapshot.TeamRoleMember,
+		pq.Array(devTeams), pq.Array(devUsers)); err != nil {
+		return fmt.Errorf("failed to mark org-wide users' pod rows as manager: %w", err)
 	}
 	return nil
 }

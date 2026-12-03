@@ -32,16 +32,28 @@ const (
 // ErrContextNotAllowed means the user may not open the requested context.
 var ErrContextNotAllowed = errors.New("context not allowed")
 
-var orgWideLevels = map[string]bool{
-	"level-1":     true, // VP
-	"level-2":     true, // Director
-	"level-3":     true, // Manager
-	"level-admin": true, // System Admin
+// orgWideLevelIDs lists the global levels that legitimately span teams.
+var orgWideLevelIDs = []string{
+	"level-1",     // VP
+	"level-2",     // Director
+	"level-3",     // Manager
+	"level-admin", // System Admin
 }
+
+// OrgWideLevelIDs returns the global levels that span teams (VP, Director,
+// Manager, Admin). The caller gets a copy it may modify.
+func OrgWideLevelIDs() []string { return append([]string(nil), orgWideLevelIDs...) }
 
 // IsOrgWideLevel reports whether a global level legitimately spans teams
 // (VP, Director, Manager, Admin). Team leads and members are not org-wide.
-func IsOrgWideLevel(level string) bool { return orgWideLevels[level] }
+func IsOrgWideLevel(level string) bool {
+	for _, l := range orgWideLevelIDs {
+		if l == level {
+			return true
+		}
+	}
+	return false
+}
 
 // TeamRoleRow is one active team membership with its effective team role.
 type TeamRoleRow struct {

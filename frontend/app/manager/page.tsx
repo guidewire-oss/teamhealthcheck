@@ -563,7 +563,7 @@ export default function ManagerPage() {
                   : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
               }`}
             >
-              Post Workshop Survey Results
+              Team Cards
             </button>
             <button
               data-testid="radar-tab"
@@ -925,7 +925,7 @@ export default function ManagerPage() {
           </div>
         )}
 
-        {/* Post Workshop Survey Results Tab */}
+        {/* Team Cards Tab */}
         {!loading && !error && dashboardData && dashboardData.teams.length > 0 && activeTab === 'teams' && (
           <div className="space-y-4">
             {dashboardData.teams.map((team) => (
