@@ -1,6 +1,7 @@
 import Cookies from 'js-cookie';
 import type { User as DomainUser } from '@/lib/types';
 import { API_BASE_URL } from '@/lib/api/client';
+import { broadcastContext } from '@/lib/context-sync';
 
 /**
  * User type returned from API login
@@ -102,8 +103,12 @@ export const refreshAccessToken = async (): Promise<string | null> => {
     });
 
     if (!response.ok) {
-      // Refresh failed - clear auth data
-      clearAuthData();
+      // Only a refusal of the refresh token itself ends the shared session. A 5xx
+      // (for example a failed team-role lookup, which the backend answers with 500
+      // on purpose) says nothing about access, so keep the tokens for a retry.
+      if (response.status === 401 || response.status === 403) {
+        clearAuthData();
+      }
       return null;
     }
 
@@ -111,7 +116,7 @@ export const refreshAccessToken = async (): Promise<string | null> => {
     localStorage.setItem(ACCESS_TOKEN_KEY, data.accessToken);
     return data.accessToken;
   } catch {
-    clearAuthData();
+    // Network failure: the server never answered, so the session is unchanged.
     return null;
   }
 };
@@ -152,7 +157,9 @@ export const authenticatedFetch = async (
 };
 
 /**
- * Clears all authentication data
+ * Clears all authentication data and tells other tabs. The session is shared by
+ * every tab, so any path that ends it (logout, a failed token refresh) must
+ * notify them, or they keep showing a context the session no longer holds.
  */
 export const clearAuthData = () => {
   if (typeof window === 'undefined') return;
@@ -161,6 +168,7 @@ export const clearAuthData = () => {
   // Remove cookie using same method as setting (document.cookie)
   // Set expiry to past date to delete
   document.cookie = `${USER_KEY}=; path=/; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+  broadcastContext({ kind: 'logout' });
 };
 
 /**

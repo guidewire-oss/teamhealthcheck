@@ -85,6 +85,9 @@ func JWTAuthMiddleware(jwtService *services.JWTService) gin.HandlerFunc {
 		c.Set("email", claims.Email)
 		c.Set("hierarchyLevel", claims.HierarchyLevel)
 		c.Set("teamIDs", claims.TeamIDs)
+		c.Set("activeType", claims.ActiveType)
+		c.Set("activeTeamID", claims.ActiveTeamID)
+		c.Set("activeRole", claims.ActiveRole)
 		c.Set("claims", claims)
 
 		c.Next()
