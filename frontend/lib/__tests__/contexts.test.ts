@@ -60,6 +60,20 @@ describe('groupContexts', () => {
     expect(groups.map((g) => g.label)).toEqual(['Organization', 'Team Lead', 'User']);
     expect(groupContexts([podB]).map((g) => g.label)).toEqual(['User']);
   });
+
+  it("keeps a manager's organization context with their lead and user pods, dropping none", () => {
+    // A manager (level-3) who also leads Pod A and is a developer in Pod B and Pod C.
+    const podC: AuthContext = { type: 'team', teamId: 'c', teamName: 'Pod C', role: 'member', levelId: 'level-5' };
+    const input = [podB, podC, podA, org];
+    const groups = groupContexts(input);
+
+    expect(groups).toEqual([
+      { label: 'Organization', items: [org] },
+      { label: 'Team Lead', items: [podA] },
+      { label: 'User', items: [podB, podC] },
+    ]);
+    expect(groups.flatMap((g) => g.items)).toHaveLength(input.length);
+  });
 });
 
 describe('contextKey', () => {
@@ -88,10 +102,20 @@ describe('selectContext', () => {
     expect(body).toEqual({ type: 'team', teamId: 'b' });
   });
 
+  it('sends only the type for the organization context', async () => {
+    authenticatedFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({ context: org, accessToken: 't', refreshToken: 'r', expiresIn: 1, user: {} }) });
+    await expect(selectContext(org)).resolves.toEqual(org);
+    const [url, init] = authenticatedFetch.mock.calls[0];
+    expect(url).toBe('/api/v1/auth/context');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ type: 'org' });
+  });
+
   it('stores the new session, clears team caches and tells other tabs', async () => {
     authenticatedFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({ context: podA, accessToken: 't', refreshToken: 'r', expiresIn: 1, user: {} }) });
     await expect(selectContext(podA)).resolves.toEqual(podA);
     expect(setAuthData).toHaveBeenCalledTimes(1);
+    expect(setAuthData).toHaveBeenCalledWith({ context: podA, accessToken: 't', refreshToken: 'r', expiresIn: 1, user: {} });
     expect(clearTeamCache).toHaveBeenCalledTimes(1);
     expect(broadcastContext).toHaveBeenCalledWith({ kind: 'switched', levelId: 'level-4', teamId: 'a' });
   });

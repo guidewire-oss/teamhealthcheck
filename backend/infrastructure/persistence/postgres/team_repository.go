@@ -667,7 +667,7 @@ func (r *TeamRepository) AddMember(ctx context.Context, teamID, userID string) e
 		INSERT INTO team_members (team_id, user_id)
 		VALUES ($1, $2)
 		ON CONFLICT (team_id, user_id) DO UPDATE
-			SET is_active = true, deactivated_at = NULL
+			SET is_active = true, deactivated_at = NULL, team_role = 'member'
 			WHERE team_members.is_active = false
 	`, teamID, userID)
 
@@ -837,7 +837,7 @@ func (r *TeamRepository) addMemberTx(ctx context.Context, tx *sql.Tx, teamID, us
 		INSERT INTO team_members (team_id, user_id)
 		VALUES ($1, $2)
 		ON CONFLICT (team_id, user_id) DO UPDATE
-			SET is_active = true, deactivated_at = NULL
+			SET is_active = true, deactivated_at = NULL, team_role = 'member'
 			WHERE team_members.is_active = false
 	`, teamID, userID)
 

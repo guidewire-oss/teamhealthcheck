@@ -7,20 +7,22 @@ import (
 	"testing"
 )
 
+// fakeRoleStore keys memberships by user ID, like the real store, so a lookup
+// for the wrong user returns nothing instead of someone else's pods.
 type fakeRoleStore struct {
-	rows []TeamRoleRow
-	err  error
+	byUser map[string][]TeamRoleRow
+	err    error
 }
 
-func (f fakeRoleStore) ListTeamRoles(context.Context, string) ([]TeamRoleRow, error) {
-	return f.rows, f.err
+func (f fakeRoleStore) ListTeamRoles(_ context.Context, userID string) ([]TeamRoleRow, error) {
+	return f.byUser[userID], f.err
 }
 
-func (f fakeRoleStore) TeamRole(_ context.Context, teamID, _ string) (string, error) {
+func (f fakeRoleStore) TeamRole(_ context.Context, teamID, userID string) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}
-	for _, r := range f.rows {
+	for _, r := range f.byUser[userID] {
 		if r.TeamID == teamID {
 			return r.Role, nil
 		}
@@ -29,10 +31,10 @@ func (f fakeRoleStore) TeamRole(_ context.Context, teamID, _ string) (string, er
 }
 
 // The reported case: L1 in Pod A, Developer in Pod B.
-var leadAMemberB = fakeRoleStore{rows: []TeamRoleRow{
+var leadAMemberB = fakeRoleStore{byUser: map[string][]TeamRoleRow{"u1": {
 	{TeamID: "podA", TeamName: "Pod A", Role: TeamRoleLead},
 	{TeamID: "podB", TeamName: "Pod B", Role: TeamRoleMember},
-}}
+}}}
 
 func TestTeamContextService_List(t *testing.T) {
 	ctxs, err := NewTeamContextService(leadAMemberB).List(context.Background(), "u1", "level-4")
@@ -49,17 +51,17 @@ func TestTeamContextService_List(t *testing.T) {
 }
 
 // A pure manager: L2 in every pod. Only the organization context is offered.
-var managerOnly = fakeRoleStore{rows: []TeamRoleRow{
+var managerOnly = fakeRoleStore{byUser: map[string][]TeamRoleRow{"m1": {
 	{TeamID: "podA", TeamName: "Pod A", Role: TeamRoleManager},
 	{TeamID: "podB", TeamName: "Pod B", Role: TeamRoleManager},
-}}
+}}}
 
 // The reported case: L2 in Pod X, L1 in Pod Y, Developer in Pod Z.
-var managerLeadDev = fakeRoleStore{rows: []TeamRoleRow{
+var managerLeadDev = fakeRoleStore{byUser: map[string][]TeamRoleRow{"aayush": {
 	{TeamID: "podX", TeamName: "Pod X", Role: TeamRoleManager},
 	{TeamID: "podY", TeamName: "Pod Y", Role: TeamRoleLead},
 	{TeamID: "podZ", TeamName: "Pod Z", Role: TeamRoleMember},
-}}
+}}}
 
 func TestTeamContextService_ListPureManagerGetsOnlyTheOrgContext(t *testing.T) {
 	for _, level := range []string{"level-1", "level-2", "level-3", "level-admin"} {
@@ -85,6 +87,41 @@ func TestTeamContextService_ListManagerWithLeadAndDeveloperPodsSeesThreeRoles(t 
 	}
 	if !reflect.DeepEqual(ctxs, want) {
 		t.Errorf("got %+v, want %+v", ctxs, want)
+	}
+}
+
+// A non-org-wide user who is L2 in a pod gets that pod as a member context, and
+// the listed context must resolve unchanged.
+func TestTeamContextService_ListPodManagerOutsideOrgLevelIsMemberAndResolves(t *testing.T) {
+	svc := NewTeamContextService(managerLeadDev)
+	ctxs, err := svc.List(context.Background(), "aayush", "level-4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Context{Type: "team", TeamID: "podX", TeamName: "Pod X", Role: "member", LevelID: "level-5"}
+	if len(ctxs) == 0 || ctxs[0] != want {
+		t.Fatalf("got %+v, want first %+v", ctxs, want)
+	}
+	got, err := svc.Resolve(context.Background(), "aayush", "level-4", ctxs[0].Active())
+	if err != nil {
+		t.Fatalf("listed context failed to resolve: %v", err)
+	}
+	if got.Role != want.Role || got.LevelID != want.LevelID {
+		t.Errorf("resolved %+v, want role/level of %+v", got, want)
+	}
+}
+
+// Memberships belong to one user: another user must see none of them and must
+// not be able to open those pods.
+func TestTeamContextService_OtherUsersMembershipsAreInvisible(t *testing.T) {
+	svc := NewTeamContextService(leadAMemberB) // memberships belong to "u1" only
+	ctxs, err := svc.List(context.Background(), "u2", "level-4")
+	if err != nil || len(ctxs) != 0 {
+		t.Errorf("List for u2 = %+v, %v; want no contexts", ctxs, err)
+	}
+	_, err = svc.Resolve(context.Background(), "u2", "level-4", ActiveContext{Type: "team", TeamID: "podA"})
+	if !errors.Is(err, ErrContextNotAllowed) {
+		t.Errorf("Resolve for u2 = %v, want ErrContextNotAllowed", err)
 	}
 }
 
@@ -168,12 +205,12 @@ func TestTeamContextService_ResolveManagerRules(t *testing.T) {
 		t.Errorf("manager pod: err = %v, want ErrContextNotAllowed", err)
 	}
 	// A stored 'manager' row for someone who is not org-wide is just a member.
-	got, err = svc.Resolve(ctx, "u9", "level-5", ActiveContext{Type: "team", TeamID: "podX"})
+	got, err = svc.Resolve(ctx, "aayush", "level-5", ActiveContext{Type: "team", TeamID: "podX"})
 	if err != nil || got.Role != TeamRoleMember {
 		t.Errorf("non-org-wide manager row: got %+v, %v", got, err)
 	}
 	// A refresh carrying the member role still resolves for that user.
-	if _, err := svc.Resolve(ctx, "u9", "level-5", ActiveContext{Type: "team", TeamID: "podX", Role: TeamRoleMember}); err != nil {
+	if _, err := svc.Resolve(ctx, "aayush", "level-5", ActiveContext{Type: "team", TeamID: "podX", Role: TeamRoleMember}); err != nil {
 		t.Errorf("refresh with member role: %v", err)
 	}
 }

@@ -263,7 +263,7 @@ func (r *OrganizationProviderRepository) ApplySnapshot(ctx context.Context, in o
 	}
 	// After the final levels: an org-wide user's pod rows without an explicit
 	// Developer role add nothing to the organization dashboard they already have.
-	if err := applyOrgWideMemberRoles(ctx, tx, in); err != nil {
+	if err := applyOrgWideMemberRoles(ctx, tx, in, currentProtectedUserIDSet); err != nil {
 		return nil, err
 	}
 	track.finish(result)
@@ -835,25 +835,42 @@ func applyPodIQRoleLevels(ctx context.Context, tx *sql.Tx, in orgprovider.ApplyI
 // It runs after the final levels are known, because a user's role-derived level
 // decides whether they are org-wide. Only rows still stored as 'member' are
 // written, so a repeat sync changes nothing.
-func applyOrgWideMemberRoles(ctx context.Context, tx *sql.Tx, in orgprovider.ApplyInput) error {
-	var devTeams, devUsers []string
-	for _, m := range in.Snapshot.Memberships {
-		if m.Role != nil && *m.Role == orgsnapshot.PodIQRoleDeveloper {
-			devTeams = append(devTeams, m.TeamID)
-			devUsers = append(devUsers, m.UserID)
-		}
+//
+// Like the rest of the sync it only touches what the snapshot sent: a row is
+// considered only when the snapshot lists that (team, user) membership, and
+// never for a protected user or team, whose records a sync must not change.
+func applyOrgWideMemberRoles(ctx context.Context, tx *sql.Tx, in orgprovider.ApplyInput, currentProtectedUserIDs map[string]bool) error {
+	levelOf := make(map[string]string, len(in.Snapshot.Users))
+	for _, u := range in.Snapshot.Users {
+		levelOf[u.ID] = u.HierarchyLevelID
 	}
+
+	var teams, users []string
+	for _, m := range in.Snapshot.Memberships {
+		switch {
+		case m.Role != nil && *m.Role == orgsnapshot.PodIQRoleDeveloper:
+			continue // an explicit Developer keeps the user dashboard for that pod
+		case orgprovider.IsProtectedTeam(m.TeamID):
+			continue
+		case currentProtectedUserIDs[m.UserID] || orgprovider.IsProtectedUser(m.UserID, levelOf[m.UserID]):
+			continue
+		}
+		teams = append(teams, m.TeamID)
+		users = append(users, m.UserID)
+	}
+	if len(teams) == 0 {
+		return nil
+	}
+
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE team_members tm SET team_role = $1
-		FROM users u
+		FROM users u, unnest($4::text[], $5::text[]) AS s(team_id, user_id)
 		WHERE u.id = tm.user_id
+		  AND tm.team_id = s.team_id AND tm.user_id = s.user_id
 		  AND u.hierarchy_level_id = ANY($2)
 		  AND tm.team_role = $3
-		  AND NOT EXISTS (
-		      SELECT 1 FROM unnest($4::text[], $5::text[]) AS d(team_id, user_id)
-		      WHERE d.team_id = tm.team_id AND d.user_id = tm.user_id)
 	`, orgsnapshot.TeamRoleManager, pq.Array(services.OrgWideLevelIDs()), orgsnapshot.TeamRoleMember,
-		pq.Array(devTeams), pq.Array(devUsers)); err != nil {
+		pq.Array(teams), pq.Array(users)); err != nil {
 		return fmt.Errorf("failed to mark org-wide users' pod rows as manager: %w", err)
 	}
 	return nil
@@ -1027,6 +1044,10 @@ func reconcileSnapshotMemberships(ctx context.Context, tx *sql.Tx, in orgprovide
 	for _, m := range in.Snapshot.Memberships {
 		teamRoles[m.TeamID+"\x00"+m.UserID] = orgsnapshot.TeamRoleForMembershipRole(m.Role)
 	}
+	// Only a snapshot that can carry a membership role may change one. An older
+	// contract version says nothing about roles, so reading its silence as
+	// "plain member" would wipe leads an earlier v1.2 sync set.
+	writeTeamRoles := orgsnapshot.SupportsMembershipRole(in.Snapshot.ContractVersion)
 
 	for teamID, members := range membersByTeam {
 		result.MembershipsSynced += len(members)
@@ -1057,7 +1078,7 @@ func reconcileSnapshotMemberships(ctx context.Context, tx *sql.Tx, in orgprovide
 			res, err := tx.ExecContext(ctx, `
 				INSERT INTO team_members (team_id, user_id, is_active) VALUES ($1, $2, true)
 				ON CONFLICT (team_id, user_id) DO UPDATE
-					SET is_active = true, deactivated_at = NULL
+					SET is_active = true, deactivated_at = NULL, team_role = 'member'
 					WHERE team_members.is_active = false
 			`, teamID, userID)
 			if err != nil {
@@ -1066,16 +1087,25 @@ func reconcileSnapshotMemberships(ctx context.Context, tx *sql.Tx, in orgprovide
 			if n, err := res.RowsAffected(); err == nil {
 				result.MembershipsAdded += int(n)
 			}
+		}
 
-			// Written separately from the insert so MembershipsAdded keeps
-			// counting only real membership changes. The role guard makes an
-			// identical second sync write nothing.
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE team_members SET team_role = $3
-				WHERE team_id = $1 AND user_id = $2 AND team_role <> $3
-			`, teamID, userID, teamRoles[teamID+"\x00"+userID]); err != nil {
-				return fmt.Errorf("failed to set team role of user %q in team %q: %w", userID, teamID, err)
-			}
+		// Roles are written in one statement per team, after every member's row
+		// exists, instead of one round trip per membership. Kept apart from the
+		// insert so MembershipsAdded still counts only real membership changes;
+		// the role guard makes an identical second sync write nothing.
+		if !writeTeamRoles || len(members) == 0 {
+			continue
+		}
+		roles := make([]string, len(members))
+		for i, userID := range members {
+			roles[i] = teamRoles[teamID+"\x00"+userID]
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE team_members tm SET team_role = v.role
+			FROM unnest($2::text[], $3::text[]) AS v(user_id, role)
+			WHERE tm.team_id = $1 AND tm.user_id = v.user_id AND tm.team_role <> v.role
+		`, teamID, pq.Array(members), pq.Array(roles)); err != nil {
+			return fmt.Errorf("failed to set team roles in team %q: %w", teamID, err)
 		}
 	}
 

@@ -153,7 +153,9 @@ export const authenticatedFetch = async (
 };
 
 /**
- * Clears all authentication data
+ * Clears all authentication data and tells other tabs. The session is shared by
+ * every tab, so any path that ends it (logout, a failed token refresh) must
+ * notify them, or they keep showing a context the session no longer holds.
  */
 export const clearAuthData = () => {
   if (typeof window === 'undefined') return;
@@ -162,6 +164,7 @@ export const clearAuthData = () => {
   // Remove cookie using same method as setting (document.cookie)
   // Set expiry to past date to delete
   document.cookie = `${USER_KEY}=; path=/; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+  broadcastContext({ kind: 'logout' });
 };
 
 /**
@@ -209,7 +212,6 @@ export const logout = async () => {
     // Ignore errors - clear local data regardless
   }
   clearAuthData();
-  broadcastContext({ kind: 'logout' });
 };
 
 /**

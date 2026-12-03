@@ -71,8 +71,10 @@ function LoginPageContent() {
       // Store JWT tokens and user data using the auth module
       setAuthData(data);
 
-      // Choose a team/role context before opening any dashboard.
-      router.push('/auth/select-context');
+      // Choose a team/role context before opening any dashboard. replace, not
+      // push: Back from the chooser would land on /login, where AuthGuard
+      // redirects by global level and skips the context choice.
+      router.replace('/auth/select-context');
     } catch (err) {
       setError('Unable to connect. Please try again later.');
     }

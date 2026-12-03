@@ -2,6 +2,7 @@ package v1
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -294,6 +295,22 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 		resolved, rerr := services.Context{}, services.ErrContextNotAllowed
 		if h.contexts != nil {
 			resolved, rerr = h.contexts.Resolve(ctx, usr.ID, usr.HierarchyLevelID, active)
+		}
+		if rerr != nil && !errors.Is(rerr, services.ErrContextNotAllowed) {
+			// A failed lookup says nothing about access: do not end the session.
+			// 500 lets the client retry; a 401 would clear it as if revoked.
+			telemetry.RecordTokenRefresh(ctx, false, "context_check_failed")
+			telemetry.SetSpanError(span, rerr)
+			log.Auth("token_refresh").
+				UserID(usr.ID).
+				IP(clientIP).
+				RequestID(requestID).
+				Endpoint(endpoint).
+				Reason("context_check_failed").
+				Details("Could not verify the team context in the refresh token").
+				Failure()
+			dto.RespondError(c, http.StatusInternalServerError, "Unable to verify your team role")
+			return
 		}
 		if rerr != nil {
 			telemetry.RecordTokenRefresh(ctx, false, "context_no_longer_valid")

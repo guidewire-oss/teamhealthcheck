@@ -93,9 +93,9 @@ A v1.2 snapshot may include an optional `role` on each membership. It is the per
 
 - **Versions.** `role` is only valid when `contractVersion` is `"1.2"`. In 1.0 or 1.1 it fails validation and the whole snapshot is rejected.
 - **Valid values.** Exactly `"L2"`, `"L1"` and `"Developer"` (case-sensitive). Any other value, including `""`, rejects the snapshot. JSON `null` is treated as absent.
-- **Mapping.** `L1` is stored as team role `lead` for that team only. `L2` is stored as `manager`, which is the pod's manager and is covered by the user's organization-level access, not a pod dashboard. `Developer` and a missing role are stored as `member`. Leadership is never inferred from a user's global level or `podiqRole`.
+- **Mapping.** `L1` is stored as team role `lead` for that team only. `L2` is stored as `manager`, which is the pod's manager and is covered by the user's organization-level access, not a pod dashboard. `Developer` and a missing role are stored as `member`. Leadership is never inferred from a user's global level or `podiqRole`. Only a v1.2 snapshot can carry a membership role, so a v1.0 or v1.1 snapshot never changes the stored team role of an existing membership; new memberships start as `member`.
 - **Scope.** The team role only affects access inside that team. `podiqRole` and `hierarchyLevelId` still set the organization-wide level and are unchanged.
-- **Repeat syncs.** Each sync rewrites the role of every membership it contains, so a downgrade takes effect on the next sync. A second identical sync writes nothing. A `PARTIAL` snapshot leaves memberships it omits unchanged.
+- **Repeat syncs.** Each sync rewrites the role of every membership it contains, except memberships of protected users (see below), which are skipped and keep their stored role. A downgrade therefore takes effect on the next sync, unless the user is still the team's `teamLeadId`: the sync rewrites the stored role, but the team lead fallback below still treats them as lead. A second identical sync writes nothing. A `PARTIAL` snapshot leaves memberships it omits unchanged.
 - **Team lead fallback.** A user is also treated as lead of a team when they are that team's `teamLeadId`, whatever the membership role says.
 
 ## Complete Snapshot Semantics

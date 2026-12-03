@@ -49,12 +49,13 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 				testManagerID := "e2e_manager1" // Manager - can login with password "demo"
 				testLeadID := "e2e_lead1"      // Lead - already seeded
 				testTeamID := fmt.Sprintf("flow_team_%d", time.Now().UnixNano())
+				const flowTeamName = "Complete Flow Test Team"
 
 				// Create a new team for this specific test
 				_, err := db.Exec(`
 					INSERT INTO teams (id, name, team_lead_id, cadence)
-					VALUES ($1, 'Complete Flow Test Team', $2, 'monthly')
-				`, testTeamID, testLeadID)
+					VALUES ($1, $3, $2, 'monthly')
+				`, testTeamID, testLeadID, flowTeamName)
 				Expect(err).NotTo(HaveOccurred())
 				// Remove the team when the spec ends: its memberships would otherwise give
 				// the seeded users a second context, and the sign-in chooser would
@@ -93,9 +94,9 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 				Expect(err).NotTo(HaveOccurred())
 
 				// e2e_demo belongs to the seeded team and this test's team, so sign-in
-				// shows the team/role chooser. Open E2E Team Alpha: the manager check
-				// below reads that team.
-				chooseTeamContext(page, "e2e_team1")
+				// shows the team/role chooser. Open this test's own team: the survey
+				// below must land in it and the manager must see it.
+				chooseTeamContext(page, testTeamID)
 
 				// Wait for redirect to home page (team members now go to /home first)
 				Eventually(func() string {
@@ -203,7 +204,7 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 				}, 15*time.Second, 500*time.Millisecond).Should(BeTrue(), "Should redirect to /home or show Thank You message")
 
 				// Query database to get the submitted session
-				// Note: e2e_demo is already a member of e2e_team1, so the survey submits to that team
+				// The session was opened in this test's team, so the survey must submit there.
 				var sessionID string
 				var submittedTeamID string
 				err = db.QueryRow(`
@@ -214,8 +215,7 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 				`, testMemberID).Scan(&sessionID, &submittedTeamID)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(sessionID).NotTo(BeEmpty())
-				// User e2e_demo is a member of e2e_team1 (from seed data)
-				Expect(submittedTeamID).To(Equal("e2e_team1"))
+				Expect(submittedTeamID).To(Equal(testTeamID), "the survey should submit to the team chosen at sign-in")
 
 				GinkgoWriter.Printf("Submitted session ID: %s\n", sessionID)
 
@@ -264,30 +264,29 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 				// ========================================
 				By("Verifying submitted data appears on manager dashboard")
 
-				// Wait for dashboard to load - e2e_manager1 supervises e2e_team1 (E2E Team Alpha)
+				// e2e_manager1 supervises this test's team. Scope every check to that
+				// team's own card, so another team's data cannot satisfy them.
+				teamCard := page.Locator("[data-testid='team-health-card']").Filter(playwright.LocatorFilterOptions{
+					HasText: flowTeamName,
+				})
 				Eventually(func() bool {
-					// Look for team card - e2e_team1 is named "E2E Team Alpha"
-					teamCard := page.Locator("text=E2E Team Alpha")
 					visible, _ := teamCard.First().IsVisible()
 					return visible
-				}, 15*time.Second, 500*time.Millisecond).Should(BeTrue(), "E2E Team Alpha should appear on manager dashboard")
+				}, 15*time.Second, 500*time.Millisecond).Should(BeTrue(), flowTeamName+" should appear on manager dashboard")
 
-				// Verify health score is displayed
+				// Verify health score is displayed for this team
 				Eventually(func() bool {
-					// Look for health score display using the data-testid from manager page
-					scoreDisplay := page.Locator("[data-testid='team-health-score']")
-					text, _ := scoreDisplay.First().TextContent()
+					text, _ := teamCard.Locator("[data-testid='team-health-score']").First().TextContent()
 					GinkgoWriter.Printf("Found health score display: %s\n", text)
 					return text != ""
 				}, 10*time.Second, 500*time.Millisecond).Should(BeTrue(), "Health score should be displayed")
 
-				// Verify submission count is shown
-				Eventually(func() bool {
-					countDisplay := page.Locator("[data-testid='submission-count']")
-					text, _ := countDisplay.First().TextContent()
+				// The team is new and holds exactly the one survey submitted above.
+				Eventually(func() string {
+					text, _ := teamCard.Locator("[data-testid='submission-count']").First().TextContent()
 					GinkgoWriter.Printf("Found submission count: %s\n", text)
-					return text != ""
-				}, 10*time.Second, 500*time.Millisecond).Should(BeTrue(), "Submission count should be visible")
+					return strings.Join(strings.Fields(text), " ")
+				}, 10*time.Second, 500*time.Millisecond).Should(Equal("1 submission"), "the manager should see the submission made to this team")
 
 				// ========================================
 				// STEP 6: Verify dimension breakdown
@@ -326,7 +325,7 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 				GinkgoWriter.Println("===========================================")
 				GinkgoWriter.Println("COMPLETE FLOW TEST PASSED!")
 				GinkgoWriter.Printf("  Session ID: %s\n", sessionID)
-				GinkgoWriter.Printf("  Team ID: %s (E2E Team Alpha)\n", submittedTeamID)
+				GinkgoWriter.Printf("  Team ID: %s (%s)\n", submittedTeamID, flowTeamName)
 				GinkgoWriter.Printf("  Responses: %d\n", responseCount)
 				GinkgoWriter.Printf("  Avg Score: %.2f\n", dbAvgScore)
 				GinkgoWriter.Println("===========================================")

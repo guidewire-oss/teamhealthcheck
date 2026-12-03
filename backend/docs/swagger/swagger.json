@@ -3458,6 +3458,11 @@
                         }
                     }
                 },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
                 "summary": "Open one team/role context",
                 "tags": [
                     "Auth"
@@ -3484,6 +3489,11 @@
                         }
                     }
                 },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
                 "summary": "List the team/role contexts the user may open",
                 "tags": [
                     "Auth"

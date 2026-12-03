@@ -8,6 +8,20 @@ export type ContextMessage =
   | { kind: 'switched'; levelId: string; teamId?: string }
   | { kind: 'logout' };
 
+// A message is wrapped with the id of the tab that sent it. Every call opens its
+// own BroadcastChannel, and a channel with the same name in the sending tab
+// still receives the message, so without this the tab that switched context or
+// logged out would also react to its own broadcast.
+const TAB_ID =
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+interface Envelope {
+  from: string;
+  message: ContextMessage;
+}
+
 function open(): BroadcastChannel | null {
   if (typeof BroadcastChannel === 'undefined') return null;
   try {
@@ -19,7 +33,8 @@ function open(): BroadcastChannel | null {
 
 export function broadcastContext(message: ContextMessage): void {
   const channel = open();
-  channel?.postMessage(message);
+  const envelope: Envelope = { from: TAB_ID, message };
+  channel?.postMessage(envelope);
   channel?.close();
 }
 
@@ -27,6 +42,9 @@ export function broadcastContext(message: ContextMessage): void {
 export function subscribeContext(handler: (message: ContextMessage) => void): () => void {
   const channel = open();
   if (!channel) return () => {};
-  channel.onmessage = (event: MessageEvent<ContextMessage>) => handler(event.data);
+  channel.onmessage = (event: MessageEvent<Envelope>) => {
+    if (!event.data || event.data.from === TAB_ID) return; // our own broadcast
+    handler(event.data.message);
+  };
   return () => channel.close();
 }

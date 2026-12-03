@@ -1389,6 +1389,11 @@ const docTemplate = `{
         },
         "/auth/context": {
             "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
                 "description": "Validates the requested team against the user's current memberships and issues tokens scoped to that single context. Leadership in one team never grants leadership in another. Returns 403 when the user may not open the context.",
                 "consumes": [
                     "application/json"
@@ -1435,6 +1440,11 @@ const docTemplate = `{
         },
         "/auth/contexts": {
             "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
                 "description": "Returns one choice per active team membership (Team Lead or User) plus one organization-wide choice for VP, Director, Manager and Admin. Roles are computed on the server from the database.",
                 "produces": [
                     "application/json"

@@ -1,12 +1,71 @@
 package acceptance_test
 
 import (
+	"encoding/base64"
+	"encoding/json"
+	"strings"
+	"sync"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/mxschmitt/playwright-go"
 )
+
+// sessionClaims decodes the signed-in session's access token in the browser. The
+// token's active context is what the server scopes every request to, so it shows
+// which team is really active, which a missing selector cannot.
+type sessionTokenClaims struct {
+	ActiveType   string   `json:"activeType"`
+	ActiveTeamID string   `json:"activeTeamId"`
+	ActiveRole   string   `json:"activeRole"`
+	TeamIDs      []string `json:"teamIds"`
+}
+
+func sessionClaims(page playwright.Page) sessionTokenClaims {
+	raw, err := page.Evaluate("() => localStorage.getItem('accessToken')")
+	Expect(err).NotTo(HaveOccurred())
+	token, ok := raw.(string)
+	Expect(ok).To(BeTrue(), "the session should hold an access token")
+	parts := strings.Split(token, ".")
+	Expect(parts).To(HaveLen(3), "access token should be a JWT")
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	Expect(err).NotTo(HaveOccurred())
+	var claims sessionTokenClaims
+	Expect(json.Unmarshal(payload, &claims)).To(Succeed())
+	return claims
+}
+
+// teamRequestLog records the URL of every team-scoped API request the page makes.
+type teamRequestLog struct {
+	mu   sync.Mutex
+	urls []string
+}
+
+func watchTeamRequests(page playwright.Page) *teamRequestLog {
+	log := &teamRequestLog{}
+	page.OnRequest(func(req playwright.Request) {
+		if strings.Contains(req.URL(), "/api/v1/teams/") {
+			log.mu.Lock()
+			log.urls = append(log.urls, req.URL())
+			log.mu.Unlock()
+		}
+	})
+	return log
+}
+
+// count returns how many recorded requests target the given team.
+func (l *teamRequestLog) count(teamID string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, u := range l.urls {
+		if strings.Contains(u, "/api/v1/teams/"+teamID) {
+			n++
+		}
+	}
+	return n
+}
 
 var _ = Describe("E2E: Multi-Team Switcher", Label("e2e"), func() {
 	var (
@@ -139,6 +198,7 @@ var _ = Describe("E2E: Multi-Team Switcher", Label("e2e"), func() {
 	// shows a chooser, and each choice opens a session scoped to that one team.
 	Describe("Team context chooser", func() {
 		It("should offer one Team Lead context per team and scope the dashboard to the chosen team", func() {
+			requests := watchTeamRequests(page)
 			login()
 
 			By("Verifying the chooser offers both teams")
@@ -168,9 +228,23 @@ var _ = Describe("E2E: Multi-Team Switcher", Label("e2e"), func() {
 			count, err := page.Locator("[data-testid='team-selector']").Count()
 			Expect(err).NotTo(HaveOccurred())
 			Expect(count).To(Equal(0))
+
+			By("Verifying the session is the Team Lead context of the second team only")
+			claims := sessionClaims(page)
+			Expect(claims.ActiveType).To(Equal("team"))
+			Expect(claims.ActiveTeamID).To(Equal(teamBID))
+			Expect(claims.ActiveRole).To(Equal("lead"))
+			Expect(claims.TeamIDs).To(Equal([]string{teamBID}))
+
+			By("Verifying the dashboard loaded the second team's data and never asked for the first")
+			Eventually(func() int {
+				return requests.count(teamBID)
+			}, 10*time.Second, 500*time.Millisecond).Should(BeNumerically(">", 0), "dashboard should request the chosen team")
+			Expect(requests.count(teamAID)).To(BeZero(), "dashboard must not request the other team")
 		})
 
 		It("should open the survey for the chosen team without an in-page team selector", func() {
+			requests := watchTeamRequests(page)
 			login()
 			chooseTeamContext(page, teamAID)
 
@@ -194,6 +268,18 @@ var _ = Describe("E2E: Multi-Team Switcher", Label("e2e"), func() {
 			count, err := page.Locator("[data-testid='team-selector']").Count()
 			Expect(err).NotTo(HaveOccurred())
 			Expect(count).To(Equal(0))
+
+			By("Verifying the session is the Team Lead context of the first team only")
+			claims := sessionClaims(page)
+			Expect(claims.ActiveType).To(Equal("team"))
+			Expect(claims.ActiveTeamID).To(Equal(teamAID))
+			Expect(claims.TeamIDs).To(Equal([]string{teamAID}))
+
+			By("Verifying the survey loaded the first team and never asked for the second")
+			Eventually(func() int {
+				return requests.count(teamAID)
+			}, 10*time.Second, 500*time.Millisecond).Should(BeNumerically(">", 0), "survey should request the chosen team")
+			Expect(requests.count(teamBID)).To(BeZero(), "survey must not request the other team")
 		})
 	})
 })

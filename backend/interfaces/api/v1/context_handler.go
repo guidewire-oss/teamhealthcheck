@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/agopalakrishnan/teams360/backend/application/services"
@@ -38,11 +39,17 @@ func toContextDTO(c services.Context) dto.ContextDTO {
 // @Produce json
 // @Success 200 {object} dto.ContextsResponse
 // @Failure 401 {object} dto.ErrorResponse
+// @Security BearerAuth
 // @Router /auth/contexts [get]
 func (h *ContextHandler) ListContexts(c *gin.Context) {
 	ctx := c.Request.Context()
 	usr, err := h.userRepo.FindByID(ctx, c.GetString("userID"))
-	if err != nil {
+	if err != nil && !errors.Is(err, user.ErrNotFound) {
+		// A failed lookup is not a missing user: 401 would look like a dead session.
+		dto.RespondError(c, http.StatusInternalServerError, "Unable to verify your account")
+		return
+	}
+	if err != nil || !usr.IsActive {
 		dto.RespondError(c, http.StatusUnauthorized, "User not found")
 		return
 	}
@@ -75,6 +82,7 @@ func (h *ContextHandler) ListContexts(c *gin.Context) {
 // @Success 200 {object} dto.SelectContextResponse
 // @Failure 400 {object} dto.ErrorResponse
 // @Failure 403 {object} dto.ErrorResponse
+// @Security BearerAuth
 // @Router /auth/context [post]
 func (h *ContextHandler) SelectContext(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -87,7 +95,12 @@ func (h *ContextHandler) SelectContext(c *gin.Context) {
 	// The user and global level come from the database, not the current token:
 	// a session already narrowed to one team must still be able to switch.
 	usr, err := h.userRepo.FindByID(ctx, c.GetString("userID"))
-	if err != nil {
+	if err != nil && !errors.Is(err, user.ErrNotFound) {
+		// A failed lookup is not a missing user: 401 would look like a dead session.
+		dto.RespondError(c, http.StatusInternalServerError, "Unable to verify your account")
+		return
+	}
+	if err != nil || !usr.IsActive {
 		dto.RespondError(c, http.StatusUnauthorized, "User not found")
 		return
 	}

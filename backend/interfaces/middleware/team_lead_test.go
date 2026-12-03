@@ -40,8 +40,13 @@ func runTeamLeadCtx(t *testing.T, userID, level, teamID string, checker TeamLead
 	return w.Code
 }
 
-func leadOf(led ...string) TeamLeadChecker {
-	return func(_ context.Context, teamID, _ string) (bool, error) {
+// leadOf reports lead only for the given user and only on the listed teams, so a
+// test fails if the middleware asks about anyone but the authenticated user.
+func leadOf(leader string, led ...string) TeamLeadChecker {
+	return func(_ context.Context, teamID, userID string) (bool, error) {
+		if userID != leader {
+			return false, nil
+		}
 		for _, id := range led {
 			if id == teamID {
 				return true, nil
@@ -66,13 +71,14 @@ func TestTeamLeadMiddleware(t *testing.T) {
 		checker TeamLeadChecker
 		want    int
 	}{
-		{"level-4 leading team A opens A", "u1", "level-4", "podA", leadOf("podA"), http.StatusOK},
-		{"level-4 leading A is denied B", "u1", "level-4", "podB", leadOf("podA"), http.StatusForbidden},
-		{"level-5 member is denied", "u2", "level-5", "podA", leadOf(), http.StatusForbidden},
-		{"level-5 cannot escalate by leading flag elsewhere", "u2", "level-5", "podB", leadOf("podA"), http.StatusForbidden},
+		{"level-4 leading team A opens A", "u1", "level-4", "podA", leadOf("u1", "podA"), http.StatusOK},
+		{"level-4 leading A is denied B", "u1", "level-4", "podB", leadOf("u1", "podA"), http.StatusForbidden},
+		{"level-5 member is denied", "u2", "level-5", "podA", leadOf("u2"), http.StatusForbidden},
+		{"another user leading A does not open A for u2", "u2", "level-5", "podA", leadOf("u1", "podA"), http.StatusForbidden},
+		{"level-5 cannot escalate by leading flag elsewhere", "u2", "level-5", "podB", leadOf("u1", "podA"), http.StatusForbidden},
 		{"lookup error fails closed", "u1", "level-4", "podA", failing, http.StatusInternalServerError},
-		{"missing user is denied", "", "level-4", "podA", leadOf("podA"), http.StatusForbidden},
-		{"missing level is denied", "u1", "", "podA", leadOf("podA"), http.StatusForbidden},
+		{"missing user is denied", "", "level-4", "podA", leadOf("u1", "podA"), http.StatusForbidden},
+		{"missing level is denied", "u1", "", "podA", leadOf("u1", "podA"), http.StatusForbidden},
 		{"manager bypasses", "m1", "level-3", "podB", neverCalled, http.StatusOK},
 		{"director bypasses", "d1", "level-2", "podB", neverCalled, http.StatusOK},
 		{"admin bypasses", "a1", "level-admin", "podB", neverCalled, http.StatusOK},
@@ -88,7 +94,7 @@ func TestTeamLeadMiddleware(t *testing.T) {
 
 func TestTeamLeadMiddleware_ActiveContext(t *testing.T) {
 	// The DB says u1 leads both pods; the active context is what narrows access.
-	leadsBoth := leadOf("podA", "podB")
+	leadsBoth := leadOf("u1", "podA", "podB")
 
 	cases := []struct {
 		name string
@@ -111,7 +117,7 @@ func TestTeamLeadMiddleware_ActiveContext(t *testing.T) {
 	}
 
 	// A token claiming lead is still refused when the DB no longer agrees.
-	if got := runTeamLeadCtx(t, "u1", "level-4", "podA", leadOf(), activeCtx{"team", "podA", "lead"}); got != http.StatusForbidden {
+	if got := runTeamLeadCtx(t, "u1", "level-4", "podA", leadOf("u1"), activeCtx{"team", "podA", "lead"}); got != http.StatusForbidden {
 		t.Errorf("revoked lead: status = %d, want %d", got, http.StatusForbidden)
 	}
 }

@@ -111,7 +111,7 @@ func (s *TeamContextService) List(ctx context.Context, userID, globalLevel strin
 		if r.Role == TeamRoleManager && orgWide {
 			continue // the organization context already covers the manager role
 		}
-		contexts = append(contexts, teamContext(r.TeamID, r.TeamName, r.Role))
+		contexts = append(contexts, teamContext(r.TeamID, r.TeamName, effectiveTeamRole(r.Role)))
 	}
 	return contexts, nil
 }
@@ -144,8 +144,8 @@ func (s *TeamContextService) Resolve(ctx context.Context, userID, globalLevel st
 			if IsOrgWideLevel(globalLevel) {
 				return Context{}, ErrContextNotAllowed
 			}
-			role = TeamRoleMember
 		}
+		role = effectiveTeamRole(role)
 		if req.Role != "" && req.Role != role {
 			return Context{}, ErrContextNotAllowed
 		}
@@ -167,6 +167,16 @@ func SessionScope(c Context, userTeamIDs []string) (string, []string) {
 // Active converts a validated context into the form carried in tokens.
 func (c Context) Active() ActiveContext {
 	return ActiveContext{Type: c.Type, TeamID: c.TeamID, Role: c.Role}
+}
+
+// effectiveTeamRole maps a stored pod role to the role a team context carries.
+// A pod manager (L2) outside an org-wide level acts as a member, so List and
+// Resolve must agree on it or a listed context fails to resolve.
+func effectiveTeamRole(role string) string {
+	if role == TeamRoleManager {
+		return TeamRoleMember
+	}
+	return role
 }
 
 func teamContext(teamID, teamName, role string) Context {

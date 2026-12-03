@@ -279,24 +279,13 @@ func (s Snapshot) Validate() ValidationErrors {
 			membershipIDs[key] = true
 		}
 
-		if m.Role != nil {
-			switch {
-			case !SupportsMembershipRole(s.ContractVersion):
-				errs = append(errs, ValidationError{
-					Entity:     EntityMembership,
-					Identifier: identifier,
-					Field:      "role",
-					Message:    fmt.Sprintf("membership role requires contractVersion %q", ContractVersionV12),
-				})
-			case !ValidPodIQRole(*m.Role):
-				errs = append(errs, ValidationError{
-					Entity:     EntityMembership,
-					Identifier: identifier,
-					Field:      "role",
-					Message: fmt.Sprintf("membership role must be %q, %q or %q when present",
-						PodIQRoleL2, PodIQRoleL1, PodIQRoleDeveloper),
-				})
-			}
+		if problem := MembershipRoleProblem(s.ContractVersion, m.Role); problem != "" {
+			errs = append(errs, ValidationError{
+				Entity:     EntityMembership,
+				Identifier: identifier,
+				Field:      "role",
+				Message:    problem,
+			})
 		}
 
 		if !userIDs[m.UserID] {
@@ -445,3 +434,21 @@ func (s Snapshot) ValidationError() error {
 }
 
 var _ error = ValidationErrors{}
+
+// MembershipRoleProblem describes why a membership role breaches the contract,
+// or returns "" when the role is absent or valid. Validate uses it, and so does
+// the sync filter for memberships it drops before validation, so the same rule
+// applies to every membership the source sent.
+func MembershipRoleProblem(contractVersion string, role *string) string {
+	if role == nil {
+		return ""
+	}
+	switch {
+	case !SupportsMembershipRole(contractVersion):
+		return fmt.Sprintf("membership role requires contractVersion %q", ContractVersionV12)
+	case !ValidPodIQRole(*role):
+		return fmt.Sprintf("membership role must be %q, %q or %q when present",
+			PodIQRoleL2, PodIQRoleL1, PodIQRoleDeveloper)
+	}
+	return ""
+}
