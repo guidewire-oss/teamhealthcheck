@@ -1387,6 +1387,88 @@ const docTemplate = `{
                 }
             }
         },
+        "/auth/context": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Validates the requested team against the user's current memberships and issues tokens scoped to that single context. Leadership in one team never grants leadership in another. Returns 403 when the user may not open the context.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Auth"
+                ],
+                "summary": "Open one team/role context",
+                "parameters": [
+                    {
+                        "description": "Context to open",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/SelectContextRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/SelectContextResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/auth/contexts": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns one choice per active team membership (Team Lead or User) plus one organization-wide choice for VP, Director, Manager and Admin. Roles are computed on the server from the database.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Auth"
+                ],
+                "summary": "List the team/role contexts the user may open",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/ContextsResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/auth/forgot-password": {
             "post": {
                 "description": "Validates the submitted email format and, if a matching local account exists, creates a password reset token and emails a reset link to it. Applies to local accounts only: SSO users are skipped (no email is sent) and must reset their password through their identity provider. The response message is identical whether or not the email is registered, so the endpoint cannot be used to discover which addresses have accounts. This is a public endpoint that requires no authentication.",
@@ -3238,6 +3320,43 @@ const docTemplate = `{
             ],
             "type": "object"
         },
+        "ContextDTO": {
+            "properties": {
+                "levelId": {
+                    "description": "effective hierarchy level of the session",
+                    "type": "string"
+                },
+                "role": {
+                    "description": "\"lead\", \"member\" or \"org\"",
+                    "type": "string"
+                },
+                "teamId": {
+                    "type": "string"
+                },
+                "teamName": {
+                    "type": "string"
+                },
+                "type": {
+                    "description": "\"team\" or \"org\"",
+                    "type": "string"
+                }
+            },
+            "type": "object"
+        },
+        "ContextsResponse": {
+            "properties": {
+                "active": {
+                    "$ref": "#/definitions/ContextDTO"
+                },
+                "contexts": {
+                    "items": {
+                        "$ref": "#/definitions/ContextDTO"
+                    },
+                    "type": "array"
+                }
+            },
+            "type": "object"
+        },
         "CreateActionItemRequest": {
             "properties": {
                 "assessmentPeriod": {
@@ -4178,6 +4297,40 @@ const docTemplate = `{
                 "code",
                 "code_verifier"
             ],
+            "type": "object"
+        },
+        "SelectContextRequest": {
+            "properties": {
+                "teamId": {
+                    "type": "string"
+                },
+                "type": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "type"
+            ],
+            "type": "object"
+        },
+        "SelectContextResponse": {
+            "properties": {
+                "accessToken": {
+                    "type": "string"
+                },
+                "context": {
+                    "$ref": "#/definitions/ContextDTO"
+                },
+                "expiresIn": {
+                    "type": "integer"
+                },
+                "refreshToken": {
+                    "type": "string"
+                },
+                "user": {
+                    "$ref": "#/definitions/UserDTO"
+                }
+            },
             "type": "object"
         },
         "SubmitHealthCheckRequest": {

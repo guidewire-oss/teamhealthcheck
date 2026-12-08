@@ -140,6 +140,17 @@ var _ = Describe("Team soft deactivation, status listing and membership history"
 			Expect(membership("dt-team-1", "dt-bob", true)).To(Equal(1))
 		})
 
+		It("AddMember does not bring back a lead role the person held before leaving", func() {
+			_, err := db.Exec(`UPDATE team_members SET team_role = 'lead' WHERE team_id = 'dt-team-1' AND user_id = 'dt-bob'`)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(teamRepo.RemoveMember(ctx, "dt-team-1", "dt-bob")).To(Succeed())
+			Expect(teamRepo.AddMember(ctx, "dt-team-1", "dt-bob")).To(Succeed())
+
+			var role string
+			Expect(db.QueryRow(`SELECT team_role FROM team_members WHERE team_id = 'dt-team-1' AND user_id = 'dt-bob'`).Scan(&role)).To(Succeed())
+			Expect(role).To(Equal("member"))
+		})
+
 		It("editing a team does not erase or resurrect an inactive membership", func() {
 			Expect(teamRepo.RemoveMember(ctx, "dt-team-1", "dt-bob")).To(Succeed())
 

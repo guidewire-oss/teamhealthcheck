@@ -77,10 +77,10 @@ describe('ManagerPage tab labels', () => {
   it('renders the renamed tabs and not the old labels', async () => {
     render(<ManagerPage />);
 
-    expect(await screen.findByRole('button', { name: 'Post Workshop Survey Results' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Team Cards' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Individual Survey Summary' })).toBeInTheDocument();
 
-    expect(screen.queryByText('Team Cards')).not.toBeInTheDocument();
+    expect(screen.queryByText('Post Workshop Survey Results')).not.toBeInTheDocument();
     expect(screen.queryByText('Hierarchy View')).not.toBeInTheDocument();
   });
 
@@ -95,7 +95,7 @@ describe('ManagerPage tab labels', () => {
     expect(screen.getByTestId('hierarchy-tree')).toBeInTheDocument();
   });
 
-  it('shows team health data under Post Workshop Survey Results by default', async () => {
+  it('shows team health data under Team Cards by default', async () => {
     render(<ManagerPage />);
 
     expect(await screen.findByText('Team Alpha')).toBeInTheDocument();

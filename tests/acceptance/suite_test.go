@@ -198,6 +198,18 @@ var _ = SynchronizedBeforeSuite(
 		`)
 		Expect(err).NotTo(HaveOccurred())
 
+		// Team leads are team_members rows too (team_role 'lead'), as the org sync
+		// writes them. Each lead gets one team so sign-in opens straight into it.
+		// e2e_lead1 also leads e2e_team3 in teams.team_lead_id but has no
+		// membership there, otherwise sign-in would show the chooser.
+		_, err = db.Exec(`
+			INSERT INTO team_members (team_id, user_id, team_role) VALUES
+			('e2e_team1', 'e2e_lead1', 'lead'),
+			('e2e_team2', 'e2e_lead2', 'lead')
+			ON CONFLICT (team_id, user_id) DO UPDATE SET team_role = 'lead'
+		`)
+		Expect(err).NotTo(HaveOccurred())
+
 		// Insert sample health check sessions
 		// IMPORTANT: Include sessions for e2e_demo to test survey history display on /home page
 		_, err = db.Exec(`
@@ -517,4 +529,58 @@ func dismissOnboardingIfVisible(page playwright.Page) {
 		State:   playwright.WaitForSelectorStateHidden,
 		Timeout: playwright.Float(3000),
 	})
+}
+
+// seedIsolatedTeamMembership puts userID on its own throwaway team so the user
+// has exactly one context after sign-in. Sign-in now sends every user through
+// the team/role chooser: a user with no active team sees "No team access", and
+// a user with one context is opened straight into it. The team is removed when
+// the spec ends so it cannot skew team counts in other specs.
+func seedIsolatedTeamMembership(userID string) string {
+	teamID := "e2e_ctx_" + userID
+	_, err := db.Exec(`INSERT INTO teams (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`,
+		teamID, "E2E Context "+userID)
+	Expect(err).NotTo(HaveOccurred())
+	_, err = db.Exec(`INSERT INTO team_members (team_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+		teamID, userID)
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(func() {
+		_, _ = db.Exec(`DELETE FROM team_members WHERE team_id = $1`, teamID)
+		_, _ = db.Exec(`DELETE FROM teams WHERE id = $1`, teamID)
+	})
+	return teamID
+}
+
+// chooseTeamContext completes the post-sign-in chooser for a user who has more
+// than one context. It selects the team and presses Continue.
+func chooseTeamContext(page playwright.Page, teamID string) {
+	radio := page.Locator("input[name='context'][value='team:" + teamID + "']")
+	err := radio.WaitFor(playwright.LocatorWaitForOptions{
+		State:   playwright.WaitForSelectorStateVisible,
+		Timeout: playwright.Float(15000),
+	})
+	Expect(err).NotTo(HaveOccurred(), "context chooser should offer team "+teamID)
+	Expect(radio.Check()).To(Succeed())
+	Expect(page.Locator("button[type='submit']:has-text('Continue')").Click()).To(Succeed())
+}
+
+// removeTeamFixture deletes a team a spec created, with its sessions,
+// memberships and supervisors, so later specs see only the seeded teams.
+// Every delete is attempted even if an earlier one fails, and any failure fails
+// the spec: a leftover team or session would otherwise leak into later specs
+// and make them fail depending on run order.
+func removeTeamFixture(teamID string) {
+	var failures []string
+	for _, query := range []string{
+		`DELETE FROM health_check_responses WHERE session_id IN (SELECT id FROM health_check_sessions WHERE team_id = $1)`,
+		`DELETE FROM health_check_sessions WHERE team_id = $1`,
+		`DELETE FROM team_members WHERE team_id = $1`,
+		`DELETE FROM team_supervisors WHERE team_id = $1`,
+		`DELETE FROM teams WHERE id = $1`,
+	} {
+		if _, err := db.Exec(query, teamID); err != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", query, err))
+		}
+	}
+	Expect(failures).To(BeEmpty(), "could not remove the fixture for team "+teamID)
 }

@@ -54,6 +54,9 @@ var _ = Describe("E2E: JWT Authentication", Label("e2e", "security"), func() {
 				`, DemoPasswordHash)
 				Expect(err).NotTo(HaveOccurred())
 
+				// Sign-in opens a team context, so the user needs exactly one team.
+				seedIsolatedTeamMembership("e2e_jwt_user1")
+
 				// When: User navigates to login page
 				By("User navigating to login page")
 				_, err = page.Goto(frontendURL + "/login")
@@ -101,6 +104,9 @@ var _ = Describe("E2E: JWT Authentication", Label("e2e", "security"), func() {
 					ON CONFLICT (id) DO NOTHING
 				`, DemoPasswordHash)
 				Expect(err).NotTo(HaveOccurred())
+
+				// Sign-in opens a team context, so the user needs exactly one team.
+				seedIsolatedTeamMembership("e2e_jwt_logout")
 
 				// Login via UI
 				_, err = page.Goto(frontendURL + "/login")
@@ -166,6 +172,9 @@ var _ = Describe("E2E: JWT Authentication", Label("e2e", "security"), func() {
 					ON CONFLICT (id) DO NOTHING
 				`, DemoPasswordHash)
 				Expect(err).NotTo(HaveOccurred())
+
+				// Sign-in opens a team context, so the user needs exactly one team.
+				seedIsolatedTeamMembership("e2e_jwt_refresh")
 
 				// Login via UI
 				_, err = page.Goto(frontendURL + "/login")

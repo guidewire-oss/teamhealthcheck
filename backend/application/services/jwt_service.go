@@ -28,13 +28,30 @@ type TokenClaims struct {
 	Email          string   `json:"email"`
 	HierarchyLevel string   `json:"hierarchyLevel"`
 	TeamIDs        []string `json:"teamIds"`
+	// Active context chosen after sign-in. Empty means none was selected.
+	// These are signed, but they are only a hint: every request is still
+	// checked against the database (see middleware.TeamLeadMiddleware).
+	ActiveType   string `json:"activeType,omitempty"`
+	ActiveTeamID string `json:"activeTeamId,omitempty"`
+	ActiveRole   string `json:"activeRole,omitempty"`
 	jwt.RegisteredClaims
+}
+
+// ActiveContext is the team/role context a session was opened in.
+// The zero value means no context has been selected.
+type ActiveContext struct {
+	Type   string
+	TeamID string
+	Role   string
 }
 
 // RefreshTokenClaims represents refresh token claims (minimal info)
 type RefreshTokenClaims struct {
-	UserID    string `json:"userId"`
-	TokenType string `json:"tokenType"`
+	UserID       string `json:"userId"`
+	TokenType    string `json:"tokenType"`
+	ActiveType   string `json:"activeType,omitempty"`
+	ActiveTeamID string `json:"activeTeamId,omitempty"`
+	ActiveRole   string `json:"activeRole,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -97,6 +114,13 @@ func NewJWTService() *JWTService {
 
 // GenerateTokenPair creates both access and refresh tokens for a user
 func (s *JWTService) GenerateTokenPair(ctx context.Context, userID, username, email, hierarchyLevel string, teamIDs []string) (*TokenPair, error) {
+	return s.GenerateContextTokenPair(ctx, userID, username, email, hierarchyLevel, teamIDs, ActiveContext{})
+}
+
+// GenerateContextTokenPair creates tokens bound to an active team/role context.
+// The caller must have validated the context against the database and must pass
+// the effective level and team IDs for that context, not the user's global ones.
+func (s *JWTService) GenerateContextTokenPair(ctx context.Context, userID, username, email, hierarchyLevel string, teamIDs []string, active ActiveContext) (*TokenPair, error) {
 	now := time.Now()
 
 	// Generate access token
@@ -106,6 +130,9 @@ func (s *JWTService) GenerateTokenPair(ctx context.Context, userID, username, em
 		Email:          email,
 		HierarchyLevel: hierarchyLevel,
 		TeamIDs:        teamIDs,
+		ActiveType:     active.Type,
+		ActiveTeamID:   active.TeamID,
+		ActiveRole:     active.Role,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(now.Add(s.accessTokenExpiry)),
 			IssuedAt:  jwt.NewNumericDate(now),
@@ -123,8 +150,11 @@ func (s *JWTService) GenerateTokenPair(ctx context.Context, userID, username, em
 
 	// Generate refresh token (minimal claims for security)
 	refreshTokenClaims := RefreshTokenClaims{
-		UserID:    userID,
-		TokenType: "refresh",
+		UserID:       userID,
+		TokenType:    "refresh",
+		ActiveType:   active.Type,
+		ActiveTeamID: active.TeamID,
+		ActiveRole:   active.Role,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(now.Add(s.refreshTokenExpiry)),
 			IssuedAt:  jwt.NewNumericDate(now),
@@ -173,6 +203,13 @@ func (s *JWTService) ValidateAccessToken(tokenString string) (*TokenClaims, erro
 
 // ValidateRefreshToken validates a refresh token and returns the user ID
 func (s *JWTService) ValidateRefreshToken(tokenString string) (string, error) {
+	userID, _, err := s.ValidateRefreshTokenContext(tokenString)
+	return userID, err
+}
+
+// ValidateRefreshTokenContext validates a refresh token and returns the user ID
+// together with the context the session was opened in (zero if none).
+func (s *JWTService) ValidateRefreshTokenContext(tokenString string) (string, ActiveContext, error) {
 	token, err := jwt.ParseWithClaims(tokenString, &RefreshTokenClaims{}, func(token *jwt.Token) (interface{}, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
@@ -182,22 +219,22 @@ func (s *JWTService) ValidateRefreshToken(tokenString string) (string, error) {
 
 	if err != nil {
 		if errors.Is(err, jwt.ErrTokenExpired) {
-			return "", ErrExpiredToken
+			return "", ActiveContext{}, ErrExpiredToken
 		}
-		return "", ErrInvalidToken
+		return "", ActiveContext{}, ErrInvalidToken
 	}
 
 	claims, ok := token.Claims.(*RefreshTokenClaims)
 	if !ok || !token.Valid {
-		return "", ErrInvalidToken
+		return "", ActiveContext{}, ErrInvalidToken
 	}
 
 	// Verify token type
 	if claims.TokenType != "refresh" {
-		return "", ErrInvalidTokenType
+		return "", ActiveContext{}, ErrInvalidTokenType
 	}
 
-	return claims.UserID, nil
+	return claims.UserID, ActiveContext{Type: claims.ActiveType, TeamID: claims.ActiveTeamID, Role: claims.ActiveRole}, nil
 }
 
 // RefreshAccessToken generates a new access token using a valid refresh token
@@ -213,7 +250,12 @@ func (s *JWTService) RefreshAccessToken(ctx context.Context, refreshTokenString 
 		return "", ErrInvalidToken
 	}
 
-	// Generate new access token
+	return s.IssueAccessToken(userID, username, email, hierarchyLevel, teamIDs, ActiveContext{})
+}
+
+// IssueAccessToken signs a new access token. The caller has already validated
+// the refresh token and the active context against the database.
+func (s *JWTService) IssueAccessToken(userID, username, email, hierarchyLevel string, teamIDs []string, active ActiveContext) (string, error) {
 	now := time.Now()
 	accessTokenClaims := TokenClaims{
 		UserID:         userID,
@@ -221,6 +263,9 @@ func (s *JWTService) RefreshAccessToken(ctx context.Context, refreshTokenString 
 		Email:          email,
 		HierarchyLevel: hierarchyLevel,
 		TeamIDs:        teamIDs,
+		ActiveType:     active.Type,
+		ActiveTeamID:   active.TeamID,
+		ActiveRole:     active.Role,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(now.Add(s.accessTokenExpiry)),
 			IssuedAt:  jwt.NewNumericDate(now),
