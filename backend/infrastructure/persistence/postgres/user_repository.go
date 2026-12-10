@@ -52,7 +52,7 @@ func (r *UserRepository) FindByID(ctx context.Context, id string) (*user.User, e
 	)
 
 	if err == sql.ErrNoRows {
-		return nil, fmt.Errorf("user not found with provided ID")
+		return nil, user.ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to find user: %w", err)
@@ -961,7 +961,7 @@ func (r *UserRepository) Update(ctx context.Context, u *user.User) error {
 			INSERT INTO team_members (team_id, user_id)
 			VALUES ($1, $2)
 			ON CONFLICT (team_id, user_id) DO UPDATE
-				SET is_active = true, deactivated_at = NULL
+				SET is_active = true, deactivated_at = NULL, team_role = 'member'
 				WHERE team_members.is_active = false
 		`, teamID, u.ID)
 		if err != nil {

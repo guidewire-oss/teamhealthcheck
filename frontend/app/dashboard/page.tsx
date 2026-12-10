@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { getCurrentUser, logout, authenticatedFetch } from '@/lib/auth';
+import SwitchContextLink from '@/components/SwitchContextLink';
 import { HEALTH_DIMENSIONS } from '@/lib/data';
 import { getHierarchyLevel, getUserPermissions } from '@/lib/org-config';
 import { LogOut, ChevronDown, BarChart3, LineChart as LineChartIcon, Users as UsersIcon, Activity, ClipboardList, LayoutGrid, List, Info, CheckCircle, Download, ListTodo, X } from 'lucide-react';
@@ -508,6 +509,7 @@ export default function DashboardPage() {
               </div>
 
               <DocsLink />
+              <SwitchContextLink />
               <button
                 onClick={handleLogout}
                 className="flex items-center gap-2 px-4 py-2 bg-red-50 text-red-600 rounded-lg hover:bg-red-100 transition-colors"

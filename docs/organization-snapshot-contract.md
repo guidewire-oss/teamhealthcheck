@@ -1,4 +1,4 @@
-# Organization Snapshot Contract v1.0 and v1.1
+# Organization Snapshot Contract v1.0, v1.1 and v1.2
 
 The organization snapshot is a complete, provider-neutral representation of externally managed users, teams, memberships, and reporting relationships.
 
@@ -31,6 +31,8 @@ The organization snapshot is a complete, provider-neutral representation of exte
 ```
 
 Version 1.1 adds one optional user field, `podiqRole`. See [PodIQ Role (v1.1)](#podiq-role-v11). Every other rule in this document applies to both versions.
+
+Version 1.2 adds one optional membership field, `role`. See [Membership Role (v1.2)](#membership-role-v12). Every other rule applies to all versions.
 
 ## Transport
 
@@ -80,6 +82,21 @@ A v1.1 snapshot may include an optional `podiqRole` on each user:
 - **Missing role (v1.0 fallback).** A user without `podiqRole`, whether the snapshot is v1.0 or v1.1, keeps the legacy behavior: the provider's `hierarchyLevelId` is stored, with the existing pod-lead promotion of `level-5` team leads to `level-4`.
 - **Invalid role.** Any other value, including `""`, a different case, or an unknown role, fails validation. So does `podiqRole` in a v1.0 snapshot. The whole snapshot is rejected and nothing is written; no level is assigned. A user that has a `podiqRole` but a missing `hierarchyLevelId` also rejects the whole snapshot, because `hierarchyLevelId` is required and the user is not skipped. A JSON `null` is treated as absent.
 - **Missing level.** If a role maps to a level this deployment does not have, the sync is rejected before anything is written.
+
+## Membership Role (v1.2)
+
+A v1.2 snapshot may include an optional `role` on each membership. It is the person's role in that one team, so a person can lead one team and be a regular member of another:
+
+```json
+{ "userId": "user-1", "teamId": "team-1", "role": "L1" }
+```
+
+- **Versions.** `role` is only valid when `contractVersion` is `"1.2"`. In 1.0 or 1.1 it fails validation and the whole snapshot is rejected.
+- **Valid values.** Exactly `"L2"`, `"L1"` and `"Developer"` (case-sensitive). Any other value, including `""`, rejects the snapshot. JSON `null` is treated as absent.
+- **Mapping.** `L1` is stored as team role `lead` for that team only. `L2` is stored as `manager`, which is the pod's manager and is covered by the user's organization-level access, not a pod dashboard. `Developer` and a missing role are stored as `member`. Leadership is never inferred from a user's global level or `podiqRole`. Only a v1.2 snapshot can carry a membership role, so a v1.0 or v1.1 snapshot never changes the stored team role of an existing membership; new memberships start as `member`.
+- **Scope.** The team role only affects access inside that team. `podiqRole` and `hierarchyLevelId` still set the organization-wide level and are unchanged.
+- **Repeat syncs.** Each sync rewrites the role of every membership it contains, except memberships of protected users (see below), which are skipped and keep their stored role. A downgrade therefore takes effect on the next sync, unless the user is still the team's `teamLeadId`: the sync rewrites the stored role, but the team lead fallback below still treats them as lead. A second identical sync writes nothing. A `PARTIAL` snapshot leaves memberships it omits unchanged.
+- **Team lead fallback.** A user is also treated as lead of a team when they are that team's `teamLeadId`, whatever the membership role says.
 
 ## Complete Snapshot Semantics
 
@@ -137,6 +154,6 @@ A provider that can only send part of its organization sets `"snapshotType": "PA
 
 ## Versioning
 
-- Incompatible changes require a new contract version. Consumers reject unsupported versions; Team Health Check accepts `"1.0"` and `"1.1"`.
+- Incompatible changes require a new contract version. Consumers reject unsupported versions; Team Health Check accepts `"1.0"`, `"1.1"` and `"1.2"`.
 - Additive optional fields may be introduced within v1.0 only when existing consumers can safely ignore them. `podiqRole` is not one of those: it is v1.1-only and rejected in v1.0 payloads.
 - `snapshotType` is the one exception, and it is safe only because of how v1.0 is deployed: the sole consumer is the Team Health Check synchronization service, which is released together with this document. A provider must not send `"PARTIAL"` to a deployment that predates the field, because such a consumer would ignore it and treat the payload as complete.

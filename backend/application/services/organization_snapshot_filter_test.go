@@ -2,6 +2,7 @@ package services_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -150,6 +151,53 @@ func TestFilterSnapshotClearsUnresolvableManagerLinks(t *testing.T) {
 	}
 	if err := got.Snapshot.ValidationError(); err != nil {
 		t.Errorf("filtered snapshot failed validation: %v", err)
+	}
+}
+
+// A membership the filter drops never reaches Validate, so its role must be
+// checked here: otherwise an invalid role is accepted along with the rest.
+func TestFilterSnapshotChecksTheRoleOfMembershipsItDrops(t *testing.T) {
+	skipped := user("exec", "ceo", "level-0", nil) // unknown level: skipped, so its memberships are dropped
+	good := user("u1", "alice", "level-5", nil)
+	teams := []orgsnapshot.Team{{ID: "t1", Name: "Alcatraz"}}
+
+	cases := []struct {
+		name        string
+		version     string
+		memberships []orgsnapshot.Membership
+		wantErr     bool
+	}{
+		{"role on a skipped user, version too old", orgsnapshot.ContractVersionV11,
+			[]orgsnapshot.Membership{{UserID: "u1", TeamID: "t1"}, {UserID: "exec", TeamID: "t1", Role: strPtr("L1")}}, true},
+		{"invalid role on a skipped user", orgsnapshot.ContractVersionV12,
+			[]orgsnapshot.Membership{{UserID: "u1", TeamID: "t1"}, {UserID: "exec", TeamID: "t1", Role: strPtr("Boss")}}, true},
+		{"invalid role on an unknown team", orgsnapshot.ContractVersionV12,
+			[]orgsnapshot.Membership{{UserID: "u1", TeamID: "t1"}, {UserID: "u1", TeamID: "ghost", Role: strPtr("Boss")}}, true},
+		{"invalid role on a duplicate membership", orgsnapshot.ContractVersionV12,
+			[]orgsnapshot.Membership{{UserID: "u1", TeamID: "t1"}, {UserID: "u1", TeamID: "t1", Role: strPtr("Boss")}}, true},
+		{"valid role on a skipped user is still just dropped", orgsnapshot.ContractVersionV12,
+			[]orgsnapshot.Membership{{UserID: "u1", TeamID: "t1"}, {UserID: "exec", TeamID: "t1", Role: strPtr("L1")}}, false},
+		{"no role on a skipped user is still just dropped", orgsnapshot.ContractVersionV11,
+			[]orgsnapshot.Membership{{UserID: "u1", TeamID: "t1"}, {UserID: "exec", TeamID: "t1"}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := baseSnapshot([]orgsnapshot.User{good, skipped}, teams, tc.memberships)
+			in.ContractVersion = tc.version
+			got, err := services.FilterSnapshot(in, knownLevels())
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "membership role") {
+					t.Fatalf("err = %v, want a membership role error", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got.DroppedMemberships != 1 {
+				t.Errorf("DroppedMemberships = %d, want 1", got.DroppedMemberships)
+			}
+		})
 	}
 }
 

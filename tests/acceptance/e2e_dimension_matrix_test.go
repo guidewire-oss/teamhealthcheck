@@ -61,6 +61,13 @@ var _ = Describe("E2E: Dimension Matrix View", Label("e2e"), func() {
 		`, matrixTeam, matrixMember1, matrixMember2)
 		Expect(err).NotTo(HaveOccurred())
 
+		// The lead needs a lead membership to have a context after sign-in.
+		_, err = db.Exec(`
+			INSERT INTO team_members (team_id, user_id, team_role) VALUES ($1, $2, 'lead')
+			ON CONFLICT (team_id, user_id) DO UPDATE SET team_role = 'lead'
+		`, matrixTeam, matrixLead)
+		Expect(err).NotTo(HaveOccurred())
+
 		_, err = db.Exec(`
 			INSERT INTO health_check_sessions (id, team_id, user_id, date, assessment_period, completed) VALUES
 			('e2e_matrix_s1', $1, $2, '2024-10-01', '2024 - 2nd Half', true),

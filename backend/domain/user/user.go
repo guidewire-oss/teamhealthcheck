@@ -2,6 +2,7 @@ package user
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -49,6 +50,11 @@ const (
 	StatusActive   = "active"
 	StatusInactive = "inactive"
 )
+
+// ErrNotFound means no user has the requested ID. FindByID returns it (possibly
+// wrapped) only for a confirmed miss; any other error is a lookup failure, so
+// callers can tell "no such user" from "could not check".
+var ErrNotFound = errors.New("user not found with provided ID")
 
 // Repository defines the interface for user data access
 type Repository interface {

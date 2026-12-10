@@ -104,7 +104,7 @@ describe('ManagerPage tab labels', () => {
     expect(screen.getByTestId('hierarchy-tree')).toBeInTheDocument();
   });
 
-  it('shows team health data under Post Workshop Survey Results by default', async () => {
+  it('shows team health data under Team Cards by default', async () => {
     render(<ManagerPage />);
 
     expect(await screen.findByText('Team Alpha')).toBeInTheDocument();

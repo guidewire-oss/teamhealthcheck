@@ -149,13 +149,29 @@ func FilterSnapshot(in *orgsnapshot.Snapshot, knownLevels map[string]bool) (Snap
 	}
 	membersOfTeam := make(map[string]map[string]bool, len(in.Teams))
 
+	// A membership dropped here never reaches orgsnapshot.Validate, so its role
+	// would go unchecked and an invalid one would be accepted along with the rest
+	// of the snapshot. Reject it now instead.
+	roleBreach := func(m orgsnapshot.Membership) error {
+		if problem := orgsnapshot.MembershipRoleProblem(in.ContractVersion, m.Role); problem != "" {
+			return fmt.Errorf("membership of user %q in team %q: %s", m.UserID, m.TeamID, problem)
+		}
+		return nil
+	}
+
 	for _, m := range in.Memberships {
 		if !importable[m.UserID] || !teamIDs[m.TeamID] {
+			if err := roleBreach(m); err != nil {
+				return result, err
+			}
 			result.DroppedMemberships++
 			continue
 		}
 		key := membershipKey{userID: m.UserID, teamID: m.TeamID}
 		if seen[key] {
+			if err := roleBreach(m); err != nil {
+				return result, err
+			}
 			result.DuplicateMemberships++
 			continue
 		}

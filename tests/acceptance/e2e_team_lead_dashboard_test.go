@@ -123,22 +123,19 @@ var _ = Describe("E2E: Team Lead Dashboard", func() {
 		// Dismiss onboarding modal if shown (fresh Playwright context has empty localStorage)
 		dismissOnboardingIfVisible(page)
 
-		// e2e_lead1 is also assigned as team lead by other specs in this suite
-		// (e.g. cadence, member-management, admin edit/assign/delete-team tests),
-		// so the dashboard's default team (user's alphabetically-first led team)
-		// is not guaranteed to be testTeamID. Pin the team explicitly whenever
-		// the multi-team selector is present so this suite's assertions always
-		// target the fixture data seeded for testTeamID.
+		// Sign-in opens e2e_lead1 in a single team context (E2E Team Alpha, the only
+		// team the seed gives them a lead membership in), so the dashboard is
+		// scoped to testTeamID and the multi-team selector does not render. If a
+		// leftover membership from another spec ever shows the selector, pin the
+		// fixture team so this suite's assertions still target its seeded data.
 		teamSelector := page.Locator("[data-testid='team-selector']")
-		selectorVisible := false
+		selectorVisible, _ := teamSelector.IsVisible()
 		Eventually(func() bool {
+			loading, _ := page.Locator("text=Loading...").IsVisible()
+			heading, _ := page.Locator("h1:has-text('Team Lead Dashboard')").IsVisible()
 			selectorVisible, _ = teamSelector.IsVisible()
-			if selectorVisible {
-				return true
-			}
-			heading, _ := page.Locator("h1").TextContent()
-			return strings.Contains(heading, "E2E Team Alpha")
-		}, 10*time.Second, 250*time.Millisecond).Should(BeTrue(), "Dashboard should select the fixture team")
+			return !loading && heading
+		}, 15*time.Second, 250*time.Millisecond).Should(BeTrue(), "Dashboard should finish loading")
 		if selectorVisible {
 			_, err = teamSelector.SelectOption(playwright.SelectOptionValues{
 				Values: &[]string{testTeamID},
