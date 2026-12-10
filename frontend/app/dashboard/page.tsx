@@ -90,6 +90,7 @@ export default function DashboardPage() {
   const [trendsView, setTrendsView] = useState<'overview' | 'dimensions'>('dimensions');
   const [showOnboarding, setShowOnboarding] = useState(false);
   const submissionRequest = useRef(0);
+  const teamInfoRequest = useRef(0);
   const appliedCardScope = useRef('');
 
   useEffect(() => {
@@ -118,24 +119,7 @@ export default function DashboardPage() {
       setTeamId(firstTeamId);
       loadSubmissions(firstTeamId);
       // Fetch team info for cadence, members, and submission status
-      getTeamInfoCached(firstTeamId)
-        .then((teamInfo) => {
-          setTeamName(teamInfo.name);
-          setTeamMembers(teamInfo.members.map(m => ({ id: m.id, name: m.fullName })));
-          setTeamCadence(teamInfo.cadence);
-          const currentPeriod = getAssessmentPeriod(new Date(), toCadence(teamInfo.cadence));
-          setAutoTakeSurveyPeriod(currentPeriod);
-          setTakeSurveyPeriod(currentPeriod);
-          return getTeamSubmissionStatus(firstTeamId, currentPeriod);
-        })
-        .catch(() => {
-          // Fallback: use default cadence if team info fetch fails; clear stale members
-          setTeamMembers([]);
-          const currentPeriod = getAssessmentPeriod(new Date());
-          return getTeamSubmissionStatus(firstTeamId, currentPeriod);
-        })
-        .then(setSubmissionStatus)
-        .catch((err) => console.error('Failed to fetch submission status:', err));
+      loadTeamInfo(firstTeamId);
 
       // Fetch team names for multi-team selector
       if (currentUser.teamIds.length > 1) {
@@ -173,6 +157,7 @@ export default function DashboardPage() {
         return;
       }
       const payload = await response.json();
+      if (requestId !== submissionRequest.current) return;
       setSubmissions(parseDashboardResponses(payload));
     } catch (err) {
       if (requestId !== submissionRequest.current) return;
@@ -193,22 +178,36 @@ export default function DashboardPage() {
     setTeamId(newTeamId);
     setTeamName('');
     loadSubmissions(newTeamId);
-    getTeamInfoCached(newTeamId)
+    loadTeamInfo(newTeamId);
+  };
+
+  const loadTeamInfo = (forTeamId: string) => {
+    const requestId = ++teamInfoRequest.current;
+    getTeamInfoCached(forTeamId)
       .then((teamInfo) => {
+        if (requestId !== teamInfoRequest.current) return null;
         setTeamName(teamInfo.name);
         setTeamMembers(teamInfo.members.map(m => ({ id: m.id, name: m.fullName })));
         setTeamCadence(teamInfo.cadence);
         const currentPeriod = getAssessmentPeriod(new Date(), toCadence(teamInfo.cadence));
         setAutoTakeSurveyPeriod(currentPeriod);
         setTakeSurveyPeriod(currentPeriod);
-        return getTeamSubmissionStatus(newTeamId, currentPeriod);
+        return getTeamSubmissionStatus(forTeamId, currentPeriod);
       })
       .catch(() => {
+        if (requestId !== teamInfoRequest.current) return null;
+        setTeamMembers([]);
         const currentPeriod = getAssessmentPeriod(new Date());
-        return getTeamSubmissionStatus(newTeamId, currentPeriod);
+        return getTeamSubmissionStatus(forTeamId, currentPeriod);
       })
-      .then(setSubmissionStatus)
-      .catch((err) => console.error('Failed to fetch submission status:', err));
+      .then((status) => {
+        if (requestId !== teamInfoRequest.current || status == null) return;
+        setSubmissionStatus(status);
+      })
+      .catch((err) => {
+        if (requestId !== teamInfoRequest.current) return;
+        console.error('Failed to fetch submission status:', err);
+      });
   };
 
   const handleLogout = async () => {

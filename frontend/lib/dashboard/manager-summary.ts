@@ -1,4 +1,4 @@
-import { compareAssessmentPeriods, formatPeriodLabel, parseAssessmentPeriod } from '@/lib/assessment-period';
+import { compareAssessmentPeriods, describePeriodOptions, formatPeriodLabel, parseAssessmentPeriod } from '@/lib/assessment-period';
 import { HEALTH_DIMENSIONS } from '@/lib/data';
 
 export interface ManagerSummaryDimension {
@@ -173,7 +173,7 @@ export function dimensionTrendSeries(periods: TrendPeriodScores[]): DimensionTre
       label: formatPeriodLabel(period.period) || 'Period not recorded',
       value: period.scores[dimension.id] ?? null,
     }));
-    const scored = points.filter((point) => point.value != null);
+    const scored = points.filter((point) => point.value != null && parseAssessmentPeriod(point.period) !== null);
     const latest = scored.length > 0 ? scored[scored.length - 1].value : null;
     const previous = scored.length > 1 ? scored[scored.length - 2].value : latest;
     const direction: DimensionTrendCard['direction'] =
@@ -194,9 +194,10 @@ export function groupedTrendBars(periods: TrendPeriodScores[]): {
   skippedUnparsed: string[];
 } {
   const { displayed, skippedUnparsed } = latestPostWorkshopWindow(periods);
+  const periodLabels = describePeriodOptions(displayed.map((period) => period.period));
   const legend = displayed.map((period, index) => ({
     period: period.period,
-    label: formatPeriodLabel(period.period),
+    label: periodLabels[period.period] ?? formatPeriodLabel(period.period),
     color: TREND_POSITION_COLORS[index],
   }));
   const bars = HEALTH_DIMENSIONS.map((dimension) => ({
@@ -204,7 +205,7 @@ export function groupedTrendBars(periods: TrendPeriodScores[]): {
     dimension: dimension.name,
     periods: displayed.map((period, index) => ({
       period: period.period,
-      label: formatPeriodLabel(period.period),
+      label: periodLabels[period.period] ?? formatPeriodLabel(period.period),
       score: period.scores[dimension.id] ?? null,
       color: TREND_POSITION_COLORS[index],
     })),

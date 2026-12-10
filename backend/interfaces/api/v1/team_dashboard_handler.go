@@ -404,10 +404,19 @@ func (h *TeamDashboardHandler) GetTrends(c *gin.Context) {
 
 	var result *trends.TrendResult
 	var err error
-	if c.Query("surveyType") == "post_workshop" {
-		result, err = h.trendsService.GetPostWorkshopTrendsForTeam(ctx, teamID)
-	} else {
+	switch c.Query("surveyType") {
+	case "", "individual":
+		// An empty value keeps the historical mixed series. The dashboard asks
+		// for post_workshop explicitly when it wants workshop scores only.
 		result, err = h.trendsService.GetTrendsForTeam(ctx, teamID)
+	case "post_workshop":
+		result, err = h.trendsService.GetPostWorkshopTrendsForTeam(ctx, teamID)
+	default:
+		c.JSON(http.StatusBadRequest, dto.ErrorResponse{
+			Error:   "Invalid surveyType",
+			Message: "surveyType must be 'individual' or 'post_workshop'",
+		})
+		return
 	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, dto.ErrorResponse{

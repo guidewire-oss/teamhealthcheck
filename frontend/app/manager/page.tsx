@@ -508,7 +508,7 @@ export default function ManagerPage() {
       const teams = data.teams.map(mapSummaryTeam);
       const { listActionItems } = await import('@/lib/api/action-items');
       const actionGroups = await Promise.all(teams.map(async (team) => {
-        const items = await listActionItems(team.teamId);
+        const items = await listActionItems(team.teamId).catch(() => []);
         return items.map((item): ManagerActionExport => ({ ...item, teamName: team.teamName }));
       }));
       const workbook = buildManagerWorkbook(teams, period, actionGroups.flat());
@@ -570,7 +570,7 @@ export default function ManagerPage() {
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-xl font-semibold text-gray-900">Team Health Overview</h2>
           <div className="flex flex-wrap items-center justify-end gap-3">
-            {dashboardData && dashboardData.teams.length > 0 && (
+            {activeTab === 'summary' && dashboardData && dashboardData.teams.length > 0 && (
               <button
                 data-testid="export-excel-btn"
                 onClick={handleExportToExcel}
@@ -643,7 +643,7 @@ export default function ManagerPage() {
                   : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
               }`}
             >
-              Team Cards
+              Post Workshop Survey Results
             </button>
             <button
               data-testid="radar-tab"

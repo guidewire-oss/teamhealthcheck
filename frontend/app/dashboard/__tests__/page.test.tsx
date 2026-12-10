@@ -11,7 +11,7 @@
  *  - Default (unchanged) behavior when the dropdown is left at auto-detection.
  *  - Cancel/close dismisses the modal without navigating.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import DashboardPage from '../page';
@@ -532,12 +532,24 @@ describe('Team Lead dashboard tab settings', () => {
   ];
 
   beforeEach(() => {
+    vi.setSystemTime(new Date(2026, 8, 22));
+    vi.mocked(getCurrentUser).mockReturnValue({
+      id: 'lead-1',
+      name: 'Taylor Lead',
+      hierarchyLevelId: 'level-4',
+      teamIds: ['team-1'],
+    });
+    getTeamInfoCached.mockResolvedValue(TEAM_INFO);
     vi.mocked(getAssessmentPeriods).mockResolvedValue(['2026 H1', '2025 H2']);
     vi.mocked(authenticatedFetch).mockResolvedValue({
       ok: true,
       status: 200,
       json: async () => ({ responses: sessions }),
     });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('keeps each tab’s period and survey type, and weights radar periods equally', async () => {

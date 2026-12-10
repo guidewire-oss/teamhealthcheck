@@ -160,6 +160,7 @@ describe('individual period groups', () => {
       submission('newest-a', 'individual', '2026 H2', [{ dimensionId: 'mission', score: 3 }], 'Ann'),
       submission('h1-2026', 'individual', '2026 H1', [{ dimensionId: 'mission', score: 2 }], 'H1'),
       submission('h2-2025', 'individual', '2025 H2', [{ dimensionId: 'mission', score: 2 }], 'H2'),
+      submission('blank', 'individual', 'not-a-period', [{ dimensionId: 'mission', score: 1 }], 'Unread'),
     ];
     rows[0].date = '2026-12-01T00:00:00Z';
     rows[1].date = '2024-01-01T00:00:00Z';
@@ -174,10 +175,11 @@ describe('individual period groups', () => {
       '2025 H2',
       '2025 H1',
       '2024 - 1st Half',
+      'not-a-period',
     ]);
     expect(newestFirst[0].submissions.map((item) => item.userName)).toEqual(['Ben', 'Ann']);
     expect(grouped.map((group) => group.period)).toEqual(originalOrder);
-    expect(originalOrder).toEqual(['2024 - 1st Half', '2025 H1', '2025 H2', '2026 H1', '2026 H2']);
+    expect(originalOrder).toEqual(['2024 - 1st Half', '2025 H1', '2025 H2', '2026 H1', '2026 H2', 'not-a-period']);
 
     const selected = individualPeriodGroups(rows, '2025 H1');
     expect(selected.map((group) => group.period)).toEqual(['2025 H1']);

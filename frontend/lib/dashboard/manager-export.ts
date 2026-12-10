@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import { formatPeriodLabel } from '@/lib/assessment-period';
+import { formatDueDateLong } from '@/lib/date-format';
 import { HEALTH_DIMENSIONS } from '@/lib/data';
 import {
   completedSubmissionCount,
@@ -81,7 +82,7 @@ export function buildManagerWorkbook(
       item.dimensionName || '',
       statusLabel(item.status),
       item.assigneeName || '',
-      item.dueDate ? new Date(item.dueDate).toLocaleDateString() : '',
+      item.dueDate ? (formatDueDateLong(item.dueDate.slice(0, 10)) ?? '') : '',
       item.description || '',
       item.createdByName || '',
       new Date(item.createdAt).toLocaleDateString(),

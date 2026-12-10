@@ -358,6 +358,7 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 				TeamName:           teamName,
 				SubmissionCount:    submissionCount,
 				OverallHealth:      health,
+				HasScore:           overallHealth.Valid,
 				Dimensions:         []healthcheck.DimensionSummary{},
 				PostWorkshopStatus: postWorkshopStatus,
 			}
@@ -389,18 +390,21 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 }
 
 // FindPostWorkshopTeamHealthByManager returns every supervised team. Submission
-// counts and scores come only from completed post-workshop sessions. A missing
-// dimension is left out of AVG; it is not stored as zero. SubmittedAt is the
-// latest session created_at, which is a real timestamp rather than a period label.
+// counts and scores come only from completed post-workshop sessions that have
+// an assessment period. A missing dimension is left out of AVG; it is not stored
+// as zero. SubmittedAt is the latest session updated_at, the completion time,
+// because Save does not change created_at when a draft is completed.
 func (r *HealthCheckRepository) FindPostWorkshopTeamHealthByManager(ctx context.Context, managerID string, assessmentPeriod string) ([]healthcheck.TeamHealthSummary, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		WITH post_workshop AS (
-			SELECT s.id, s.team_id, s.created_at
+			SELECT s.id, s.team_id, s.updated_at
 			FROM health_check_sessions s
 			INNER JOIN team_supervisors ts ON s.team_id = ts.team_id
 			WHERE ts.user_id = $1
 				AND s.survey_type = 'post_workshop'
 				AND s.completed = true
+				AND s.assessment_period IS NOT NULL
+				AND s.assessment_period <> ''
 				AND ($2 = '' OR s.assessment_period = $2)
 		),
 		team_overall AS (
@@ -409,7 +413,7 @@ func (r *HealthCheckRepository) FindPostWorkshopTeamHealthByManager(ctx context.
 				t.name AS team_name,
 				COUNT(DISTINCT pw.id) AS submission_count,
 				AVG(r.score) AS overall_health,
-				MAX(pw.created_at) AS submitted_at
+				MAX(pw.updated_at) AS submitted_at
 			FROM teams t
 			INNER JOIN team_supervisors ts ON t.id = ts.team_id
 			LEFT JOIN post_workshop pw ON t.id = pw.team_id

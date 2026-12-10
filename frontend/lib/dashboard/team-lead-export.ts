@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import type { ActionItem } from '@/lib/api/action-items';
 import { formatMonthYear, formatPeriodLabel } from '@/lib/assessment-period';
+import { formatDueDateLong } from '@/lib/date-format';
 import { HEALTH_DIMENSIONS } from '@/lib/data';
 import {
   ALL_PERIODS,
@@ -199,7 +200,7 @@ function actionRows(actionItems: ActionItem[]): (string | number | null)[][] {
       item.dimensionName || '',
       actionStatusLabel(item.status),
       item.assigneeName || '',
-      item.dueDate ? new Date(item.dueDate).toLocaleDateString() : '',
+      item.dueDate ? (formatDueDateLong(item.dueDate.slice(0, 10)) ?? '') : '',
       item.description || '',
       item.createdByName || '',
       new Date(item.createdAt).toLocaleDateString(),

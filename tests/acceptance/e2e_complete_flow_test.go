@@ -276,19 +276,18 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 					return visible
 				}, 15*time.Second, 500*time.Millisecond).Should(BeTrue(), flowTeamName+" should appear on manager dashboard")
 
-				// Verify health score is displayed for this team
-				Eventually(func() bool {
+				// The survey above is an individual submission. The manager card counts
+				// completed post-workshop sessions only, so this team stays unscored.
+				Eventually(func() string {
 					text, _ := teamCard.Locator("[data-testid='team-health-score']").First().TextContent()
-					GinkgoWriter.Printf("Found health score display: %s\n", text)
-					return text != ""
-				}, 10*time.Second, 500*time.Millisecond).Should(BeTrue(), "Health score should be displayed")
+					return strings.Join(strings.Fields(text), " ")
+				}, 10*time.Second, 500*time.Millisecond).Should(Equal("N/A"), "an individual survey should not score the post-workshop card")
 
-				// The team is new and holds exactly the one survey submitted above.
 				Eventually(func() string {
 					text, _ := teamCard.Locator("[data-testid='submission-count']").First().TextContent()
 					GinkgoWriter.Printf("Found submission count: %s\n", text)
 					return strings.Join(strings.Fields(text), " ")
-				}, 10*time.Second, 500*time.Millisecond).Should(Equal("1 submission"), "the manager should see the submission made to this team")
+				}, 10*time.Second, 500*time.Millisecond).Should(Equal("0 submissions"), "an individual survey should not count as a post-workshop submission")
 
 				// ========================================
 				// STEP 6: Verify dimension breakdown
