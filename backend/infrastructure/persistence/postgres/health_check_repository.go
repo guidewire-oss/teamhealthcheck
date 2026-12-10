@@ -228,14 +228,29 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 				WHERE ts.user_id = $1
 				GROUP BY t.id, t.name
 			),
+			final_post_workshop_response AS (
+				SELECT DISTINCT ON (s.team_id, r.dimension_id)
+					s.team_id,
+					r.dimension_id,
+					r.trend
+				FROM health_check_sessions s
+				INNER JOIN team_supervisors ts ON s.team_id = ts.team_id
+				INNER JOIN health_check_responses r ON r.session_id = s.id
+				WHERE ts.user_id = $1 AND s.survey_type = 'post_workshop'
+					AND s.completed = true AND s.assessment_period = $2
+				ORDER BY s.team_id, r.dimension_id, s.date DESC, s.updated_at DESC NULLS LAST, s.id DESC
+			),
 			team_dimensions AS (
 				SELECT
 					es.team_id,
 					r.dimension_id,
 					AVG(r.score) AS avg_score,
-					COUNT(r.dimension_id) AS response_count
+					COUNT(r.dimension_id) AS response_count,
+					MAX(fpwr.trend) AS trend
 				FROM effective_sessions es
 				INNER JOIN health_check_responses r ON es.id = r.session_id
+				LEFT JOIN final_post_workshop_response fpwr
+					ON fpwr.team_id = es.team_id AND fpwr.dimension_id = r.dimension_id
 				GROUP BY es.team_id, r.dimension_id
 			)
 			SELECT
@@ -246,7 +261,8 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 				o.post_workshop_status,
 				d.dimension_id,
 				d.avg_score,
-				d.response_count
+				d.response_count,
+				d.trend
 			FROM team_overall o
 			LEFT JOIN team_dimensions d ON o.team_id = d.team_id
 			ORDER BY o.overall_health ASC NULLS LAST, o.team_name, d.dimension_id
@@ -288,14 +304,29 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 				WHERE ts.user_id = $1
 				GROUP BY t.id, t.name
 			),
+			final_post_workshop_response AS (
+				SELECT DISTINCT ON (s.team_id, r.dimension_id)
+					s.team_id,
+					r.dimension_id,
+					r.trend
+				FROM health_check_sessions s
+				INNER JOIN team_supervisors ts ON s.team_id = ts.team_id
+				INNER JOIN health_check_responses r ON r.session_id = s.id
+				WHERE ts.user_id = $1 AND s.survey_type = 'post_workshop'
+					AND s.completed = true
+				ORDER BY s.team_id, r.dimension_id, s.date DESC, s.updated_at DESC NULLS LAST, s.id DESC
+			),
 			team_dimensions AS (
 				SELECT
 					es.team_id,
 					r.dimension_id,
 					AVG(r.score) AS avg_score,
-					COUNT(r.dimension_id) AS response_count
+					COUNT(r.dimension_id) AS response_count,
+					MAX(fpwr.trend) AS trend
 				FROM effective_sessions es
 				INNER JOIN health_check_responses r ON es.id = r.session_id
+				LEFT JOIN final_post_workshop_response fpwr
+					ON fpwr.team_id = es.team_id AND fpwr.dimension_id = r.dimension_id
 				GROUP BY es.team_id, r.dimension_id
 			)
 			SELECT
@@ -306,7 +337,8 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 				o.post_workshop_status,
 				d.dimension_id,
 				d.avg_score,
-				d.response_count
+				d.response_count,
+				d.trend
 			FROM team_overall o
 			LEFT JOIN team_dimensions d ON o.team_id = d.team_id
 			ORDER BY o.overall_health ASC NULLS LAST, o.team_name, d.dimension_id
@@ -330,6 +362,7 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 		var dimensionID sql.NullString
 		var avgScore sql.NullFloat64
 		var responseCount sql.NullInt64
+		var trend sql.NullString
 
 		err := rows.Scan(
 			&teamID,
@@ -340,6 +373,7 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 			&dimensionID,
 			&avgScore,
 			&responseCount,
+			&trend,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan team health row: %w", err)
@@ -370,6 +404,7 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 				DimensionID:   dimensionID.String,
 				AvgScore:      avgScore.Float64,
 				ResponseCount: int(responseCount.Int64),
+				Trend:         trend.String,
 			})
 		}
 	}
@@ -628,6 +663,55 @@ func (r *HealthCheckRepository) FindDistinctAssessmentPeriods(ctx context.Contex
 	// source for every period dropdown and for the admin dashboard's period
 	// validation, so all dashboards agree.
 	return healthcheck.SelectableAssessmentPeriods(periods), nil
+}
+
+// FindFinalPostWorkshopComments retrieves free-text comments from the final completed
+// post_workshop session of each team member, for teams supervised by the given manager.
+// "Final" means the most recent completed session per (team, member, assessment period),
+// so a re-submitted survey replaces that member's earlier comments while other members'
+// comments stay. When assessmentPeriod is empty, every period is included, each
+// resolved to its own final sessions.
+func (r *HealthCheckRepository) FindFinalPostWorkshopComments(ctx context.Context, managerID string, assessmentPeriod string) ([]healthcheck.PostWorkshopComment, error) {
+	query := `
+		WITH final_sessions AS (
+			SELECT DISTINCT ON (s.team_id, s.user_id, s.assessment_period) s.id
+			FROM health_check_sessions s
+			INNER JOIN team_supervisors ts ON s.team_id = ts.team_id
+			WHERE ts.user_id = $1 AND s.survey_type = 'post_workshop' AND s.completed = true
+				AND ($2 = '' OR s.assessment_period = $2)
+			ORDER BY s.team_id, s.user_id, s.assessment_period, s.date DESC, s.updated_at DESC NULLS LAST, s.id DESC
+		)
+		SELECT s.team_id, s.id, r.dimension_id, r.comment, s.date
+		FROM health_check_sessions s
+		INNER JOIN final_sessions fs ON fs.id = s.id
+		INNER JOIN health_check_responses r ON r.session_id = s.id
+		WHERE r.comment IS NOT NULL AND TRIM(r.comment) <> ''
+		ORDER BY s.team_id, s.date DESC, r.dimension_id
+	`
+	rows, err := r.db.QueryContext(ctx, query, managerID, assessmentPeriod)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query final post-workshop comments: %w", err)
+	}
+	defer rows.Close()
+
+	var comments []healthcheck.PostWorkshopComment
+	for rows.Next() {
+		var comment healthcheck.PostWorkshopComment
+		if err := rows.Scan(&comment.TeamID, &comment.SessionID, &comment.DimensionID, &comment.Comment, &comment.Date); err != nil {
+			return nil, fmt.Errorf("failed to scan post-workshop comment: %w", err)
+		}
+		comments = append(comments, comment)
+	}
+
+	if err = rows.Err(); err != nil {
+		return nil, fmt.Errorf("rows error: %w", err)
+	}
+
+	if comments == nil {
+		comments = []healthcheck.PostWorkshopComment{}
+	}
+
+	return comments, nil
 }
 
 // scanSessions is a helper function to scan query results into sessions

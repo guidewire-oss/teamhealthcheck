@@ -6,7 +6,8 @@ import { getCurrentUser, logout, authenticatedFetch, User } from '@/lib/auth';
 import SwitchContextLink from '@/components/SwitchContextLink';
 import { HEALTH_DIMENSIONS } from '@/lib/data';
 import { API_BASE_URL } from '@/lib/api/client';
-import { getAssessmentPeriods } from '@/lib/api/health-checks';
+import { getAssessmentPeriods, getManagerFinalPostWorkshopComments } from '@/lib/api/health-checks';
+import type { PostWorkshopComment } from '@/lib/api-types';
 import { formatScore } from '@/lib/format';
 import { formatPeriodLabel, describePeriodOptions } from '@/lib/assessment-period';
 import { LogOut, Users, ChevronDown, AlertCircle, Activity, LineChart as LineChartIcon, CheckCircle, Clock, ClipboardList, TrendingUp, TrendingDown, Minus, LayoutGrid, Download, ListTodo } from 'lucide-react';
@@ -19,12 +20,14 @@ import { useManagerActionSummary } from '@/lib/useManagerActionSummary';
 import PodActionBoard from '@/components/PodActionBoard';
 import * as XLSX from 'xlsx';
 import DocsLink from '@/components/DocsLink';
+import { getDimensionTrendDisplay } from '@/lib/dimension-trend';
 
 // Types matching backend API response
 interface DimensionSummary {
   dimensionId: string;
   avgScore: number;
   responseCount: number;
+  trend?: string;
 }
 
 interface TeamHealthSummary {
@@ -136,6 +139,10 @@ export default function ManagerPage() {
   const [selectedPeriod, setSelectedPeriod] = useState<string>('');
   const [assessmentPeriodOptions, setAssessmentPeriodOptions] = useState<string[]>([]);
   const [expandedTeam, setExpandedTeam] = useState<string | null>(null);
+  const [expandedTeamComments, setExpandedTeamComments] = useState<Set<string>>(new Set());
+  const [postWorkshopComments, setPostWorkshopComments] = useState<Record<string, PostWorkshopComment[]> | null>(null);
+  const [postWorkshopCommentsLoading, setPostWorkshopCommentsLoading] = useState(false);
+  const [postWorkshopCommentsError, setPostWorkshopCommentsError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabView>('teams');
   const [selectedTeamsForComparison, setSelectedTeamsForComparison] = useState<string[]>([]);
 
@@ -175,6 +182,10 @@ export default function ManagerPage() {
   const [brandingLogo, setBrandingLogo] = useState<string | null>(null);
   const [trendsView, setTrendsView] = useState<'overview' | 'dimensions'>('dimensions');
   const [selectedTrendTeam, setSelectedTrendTeam] = useState<string>(''); // '' = all teams averaged
+
+  // Monotonic request ids: only the most recent request may update state, so a slow
+  // earlier response (e.g. for a previous assessment period) cannot overwrite newer data.
+  const commentsRequestId = useRef(0);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const {
     summary: actionSummary,
@@ -260,6 +271,37 @@ export default function ManagerPage() {
     } finally {
       setLoading(false);
     }
+  };
+
+  const fetchFinalPostWorkshopComments = async (managerId: string, assessmentPeriod: string) => {
+    const requestId = ++commentsRequestId.current;
+    setPostWorkshopCommentsLoading(true);
+    setPostWorkshopCommentsError(null);
+    try {
+      const data = await getManagerFinalPostWorkshopComments(managerId, assessmentPeriod || undefined);
+      if (requestId !== commentsRequestId.current) return;
+      setPostWorkshopComments(data.comments || {});
+    } catch (err) {
+      if (requestId !== commentsRequestId.current) return;
+      setPostWorkshopCommentsError('Unable to load final post-workshop comments.');
+      console.error('Error fetching final post-workshop comments:', err);
+    } finally {
+      if (requestId === commentsRequestId.current) {
+        setPostWorkshopCommentsLoading(false);
+      }
+    }
+  };
+
+  const toggleTeamComments = (teamId: string) => {
+    setExpandedTeamComments((prev) => {
+      const next = new Set(prev);
+      if (next.has(teamId)) {
+        next.delete(teamId);
+      } else {
+        next.add(teamId);
+      }
+      return next;
+    });
   };
 
   const fetchSubordinates = async (managerId: string) => {
@@ -359,6 +401,17 @@ export default function ManagerPage() {
       fetchDashboardData(user.id, period);
       if (activeTab === 'radar') {
         fetchRadarData(user.id, period);
+      }
+      // Invalidate cached comments so they are refetched (lazily, on next expand)
+      // for the newly selected assessment period.
+      setPostWorkshopComments(null);
+      setPostWorkshopCommentsError(null);
+      if (expandedTeam) {
+        fetchFinalPostWorkshopComments(user.id, period);
+      } else {
+        // No refetch follows: discard any in-flight response for the previous period.
+        commentsRequestId.current++;
+        setPostWorkshopCommentsLoading(false);
       }
     }
   };
@@ -467,6 +520,8 @@ export default function ManagerPage() {
 
   if (!user) return null;
 
+  const roleLabel = LEVEL_STYLES[(user as any).hierarchyLevelId]?.label || 'Manager';
+
   return (
     <div className="min-h-screen bg-gray-50">
       {/* Header */}
@@ -475,14 +530,14 @@ export default function ManagerPage() {
           <div className="flex flex-col gap-3 sm:flex-row sm:justify-between sm:items-start">
             <div className="min-w-0">
               <BrandMark logoUrl={brandingLogo} companyName={brandingName} size="header" className="mb-2" />
-              <h1 className="text-2xl font-bold text-gray-900">Manager Dashboard</h1>
+              <h1 className="text-2xl font-bold text-gray-900">{roleLabel} Dashboard</h1>
               <p className="text-gray-500 mt-1">Team Health Overview</p>
             </div>
 
             <div className="flex items-center gap-4 flex-wrap">
               <div className="text-right">
                 <p className="text-sm font-semibold text-gray-900">{user.name}</p>
-                <p className="text-xs text-gray-500">Manager</p>
+                <p className="text-xs text-gray-500">{roleLabel}</p>
               </div>
 
               {user.canTakeSurvey && (
@@ -988,50 +1043,135 @@ export default function ManagerPage() {
                 {/* Dimension Breakdown */}
                 {team.dimensions.length > 0 && (
                   <div className="mt-4 pt-4 border-t">
-                    <button
-                      data-testid="view-details-button"
-                      onClick={() =>
-                        setExpandedTeam(expandedTeam === team.teamId ? null : team.teamId)
-                      }
-                      className="flex items-center gap-2 text-sm text-indigo-600 hover:text-indigo-800 font-medium"
-                    >
-                      <ChevronDown
-                        className={`w-4 h-4 transition-transform ${
-                          expandedTeam === team.teamId ? 'rotate-180' : ''
-                        }`}
-                      />
-                      {expandedTeam === team.teamId ? 'Hide' : 'View'} Dimension Details (
-                      {team.dimensions.length})
-                    </button>
+                    <div className="flex items-center justify-between">
+                      <button
+                        data-testid="view-details-button"
+                        onClick={() => {
+                          const next = expandedTeam === team.teamId ? null : team.teamId;
+                          setExpandedTeam(next);
+                          if (next && user && postWorkshopComments === null && !postWorkshopCommentsLoading) {
+                            fetchFinalPostWorkshopComments(user.id, selectedPeriod);
+                          }
+                        }}
+                        className="flex items-center gap-2 text-sm text-indigo-600 hover:text-indigo-800 font-medium"
+                      >
+                        <ChevronDown
+                          className={`w-4 h-4 transition-transform ${
+                            expandedTeam === team.teamId ? 'rotate-180' : ''
+                          }`}
+                        />
+                        {expandedTeam === team.teamId ? 'Hide' : 'View'} Dimension Details (
+                        {team.dimensions.length})
+                      </button>
+
+                      {expandedTeam === team.teamId &&
+                        !postWorkshopCommentsLoading &&
+                        !postWorkshopCommentsError &&
+                        (postWorkshopComments?.[team.teamId] || []).some(
+                          (c) => typeof c.comment === 'string' && c.comment.trim().length > 0
+                        ) && (
+                          <button
+                            data-testid="team-comments-toggle"
+                            onClick={() => toggleTeamComments(team.teamId)}
+                            className="flex items-center gap-2 text-sm text-indigo-600 hover:text-indigo-800 font-medium"
+                          >
+                            <ChevronDown
+                              className={`w-4 h-4 transition-transform ${
+                                expandedTeamComments.has(team.teamId) ? 'rotate-180' : ''
+                              }`}
+                            />
+                            {expandedTeamComments.has(team.teamId) ? 'Hide Comments' : 'Show Comments'}
+                          </button>
+                        )}
+                    </div>
 
                     {expandedTeam === team.teamId && (
-                      <div className="mt-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                        {team.dimensions.map((dimension) => (
-                          <div
-                            key={dimension.dimensionId}
-                            className="bg-gray-50 rounded-lg p-3 border"
-                          >
-                            <div className="flex justify-between items-center mb-1">
-                              <h4 className="font-medium text-gray-900 capitalize text-sm">
-                                {dimension.dimensionId === 'value'
-                                  ? 'Delivering Value'
-                                  : dimension.dimensionId}
-                              </h4>
-                              <span
-                                className={`text-lg font-bold px-2 py-1 rounded ${getHealthColor(
-                                  dimension.avgScore
-                                )}`}
-                              >
-                                {formatHealthScore(dimension.avgScore)}
-                              </span>
-                            </div>
-                            <div className="text-xs text-gray-500">
-                              {dimension.responseCount}{' '}
-                              {dimension.responseCount === 1 ? 'response' : 'responses'}
-                            </div>
+                      <>
+                        {postWorkshopCommentsLoading && (
+                          <div className="mt-3 text-xs text-gray-400 italic">
+                            Loading post-workshop comments...
                           </div>
-                        ))}
-                      </div>
+                        )}
+
+                        {!postWorkshopCommentsLoading && postWorkshopCommentsError && (
+                          <div className="mt-3 text-xs text-red-600">{postWorkshopCommentsError}</div>
+                        )}
+
+                        <div className="mt-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                          {team.dimensions.map((dimension) => {
+                            const dimComment = (postWorkshopComments?.[team.teamId] || []).find(
+                              (c) =>
+                                c.dimensionId === dimension.dimensionId &&
+                                typeof c.comment === 'string' &&
+                                c.comment.trim().length > 0
+                            );
+                            const showComment =
+                              expandedTeamComments.has(team.teamId) && Boolean(dimComment);
+
+                            return (
+                              <div
+                                key={dimension.dimensionId}
+                                data-testid="dimension-detail-card"
+                                className="bg-gray-50 rounded-lg p-3 border"
+                              >
+                                <div className="flex justify-between items-center mb-1">
+                                  <h4 className="font-medium text-gray-900 capitalize text-sm">
+                                    {dimension.dimensionId === 'value'
+                                      ? 'Delivering Value'
+                                      : dimension.dimensionId}
+                                  </h4>
+                                  <span
+                                    className={`text-lg font-bold px-2 py-1 rounded ${getHealthColor(
+                                      dimension.avgScore
+                                    )}`}
+                                  >
+                                    {formatHealthScore(dimension.avgScore)}
+                                  </span>
+                                </div>
+                                <div className="flex justify-between items-center">
+                                  <div className="text-xs text-gray-500">
+                                    {dimension.responseCount}{' '}
+                                    {dimension.responseCount === 1 ? 'response' : 'responses'}
+                                  </div>
+                                  {(() => {
+                                    const trendDisplay = getDimensionTrendDisplay(dimension.trend);
+                                    if (!trendDisplay) {
+                                      return null;
+                                    }
+                                    const TrendIcon =
+                                      trendDisplay.icon === 'up'
+                                        ? TrendingUp
+                                        : trendDisplay.icon === 'down'
+                                        ? TrendingDown
+                                        : Minus;
+                                    return (
+                                      <div
+                                        data-testid="dimension-trend"
+                                        className={`flex items-center gap-1 text-xs font-medium ${trendDisplay.colorClass}`}
+                                      >
+                                        <TrendIcon className="w-3.5 h-3.5" />
+                                        {trendDisplay.label}
+                                      </div>
+                                    );
+                                  })()}
+                                </div>
+
+                                {showComment && (
+                                  <div
+                                    data-testid="dimension-detail-comment"
+                                    className="mt-2 pt-2 border-t border-gray-200"
+                                  >
+                                    <div className="text-xs font-medium text-gray-500 mb-1">
+                                      Post-Workshop Comment
+                                    </div>
+                                    <p className="text-sm text-gray-800">{dimComment?.comment}</p>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </>
                     )}
                   </div>
                 )}
