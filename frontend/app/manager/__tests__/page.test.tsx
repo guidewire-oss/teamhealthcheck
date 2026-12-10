@@ -195,6 +195,49 @@ describe('ManagerPage tab labels', () => {
     expect(screen.getByTestId('period-filter')).toHaveValue('2025 H2');
   });
 
+  it('hides Improving, Stable, and Declining labels on By Dimension cards', async () => {
+    (authenticatedFetch as unknown as ReturnType<typeof vi.fn>).mockImplementation((url: string) => {
+      if (url.includes('/dashboard/trends')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            periods: ['2026 H1', '2026 H2'],
+            dimensions: [
+              { dimensionId: 'mission', scores: [1, 3] },
+              { dimensionId: 'value', scores: [3, 1] },
+              { dimensionId: 'speed', scores: [2, 2] },
+            ],
+          }),
+        });
+      }
+      if (url.includes('/subordinates')) {
+        return Promise.resolve({ ok: true, json: async () => ({ subordinates: [] }) });
+      }
+      if (url.includes('/teams/health')) {
+        return Promise.resolve({ ok: true, json: async () => dashboardResponse });
+      }
+      if (url.includes('/dashboard/radar')) {
+        return Promise.resolve({ ok: true, json: async () => ({ dimensions: [], completedPeriods: [] }) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const user = userEvent.setup();
+    render(<ManagerPage />);
+    await user.click(await screen.findByTestId('trends-tab'));
+    await user.click(screen.getByRole('button', { name: 'Team Alpha' }));
+
+    const cards = await screen.findByTestId('dimension-trend-cards');
+    expect(within(cards).getByRole('heading', { name: 'Mission' })).toBeInTheDocument();
+    expect(within(cards).getByRole('heading', { name: 'Delivering Value' })).toBeInTheDocument();
+    expect(within(cards).getByRole('heading', { name: 'Speed' })).toBeInTheDocument();
+    expect(cards.querySelectorAll('.recharts-line-curve').length).toBeGreaterThanOrEqual(3);
+    expect(cards).not.toHaveTextContent('Improving');
+    expect(cards).not.toHaveTextContent('Stable');
+    expect(cards).not.toHaveTextContent('Declining');
+    expect(cards.querySelector('.lucide-trending-up, .lucide-trending-down, .lucide-minus')).toBeNull();
+  });
+
   it('shows the same period controls for a director and a VP', async () => {
     for (const level of ['level-2', 'level-1']) {
       cleanup();

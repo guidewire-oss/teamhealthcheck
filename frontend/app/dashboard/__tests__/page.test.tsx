@@ -602,6 +602,29 @@ describe('Team Lead dashboard tab settings', () => {
     expect(screen.queryByText(/^[0-9]\.[0-9]$/)).not.toBeInTheDocument();
   });
 
+  it('lists All periods newest first in Matrix and Cards, and leaves one period as selected', async () => {
+    getTeamInfoCached.mockResolvedValue(TEAM_INFO);
+    const user = userEvent.setup({ delay: null });
+    render(<DashboardPage />);
+
+    await user.click(await screen.findByTestId('responses-tab'));
+    await user.selectOptions(screen.getByTestId('period-filter'), '2026 H1');
+    expect(screen.getAllByTestId('period-heading').map((heading) => heading.textContent)).toEqual(['H1 2026']);
+    expect(screen.getByText('H1 Member 0')).toBeInTheDocument();
+    expect(screen.queryByText('H2 Member 0')).not.toBeInTheDocument();
+
+    await user.selectOptions(screen.getByTestId('period-filter'), 'all');
+    expect(screen.getAllByTestId('period-heading').map((heading) => heading.textContent)).toEqual(['H2 2026', 'H1 2026']);
+    const matrixNames = screen.getAllByText(/H[12] Member 0/);
+    expect(matrixNames.map((name) => name.textContent)).toEqual(['H2 Member 0', 'H1 Member 0']);
+
+    await user.click(screen.getByTestId('cards-view-btn'));
+    expect(screen.getAllByTestId('period-heading').map((heading) => heading.textContent)).toEqual(['H2 2026', 'H1 2026']);
+    const h2Card = screen.getByTestId('response-card-toggle-h2-0');
+    const h1Card = screen.getByTestId('response-card-toggle-h1-0');
+    expect(h2Card.compareDocumentPosition(h1Card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('starts cards expanded for one period and collapsed for all periods, without locking later toggles', async () => {
     const user = userEvent.setup({ delay: null });
     render(<DashboardPage />);
@@ -700,6 +723,104 @@ describe('Team Lead dashboard tab settings', () => {
     expect(screen.queryByTestId('dimension-trend-mission')).not.toBeInTheDocument();
     await user.click(screen.getByTestId('trends-overview-btn'));
     expect(screen.getByText('No post-workshop trend data for this team')).toBeInTheDocument();
+  });
+
+  it('titles the distribution chart axis as response counts in both survey modes', async () => {
+    getTeamInfoCached.mockResolvedValue(TEAM_INFO);
+    const counted = (id: string, surveyType: string, score: number, copies: number) =>
+      Array.from({ length: copies }, (_, index) => ({
+        sessionId: `${id}-${index}`,
+        userId: `${id}-${index}`,
+        userName: id,
+        date: '2026-03-15T00:00:00Z',
+        surveyType,
+        assessmentPeriod: '2026 H1',
+        dimensions: [{ dimensionId: 'mission', score, trend: 'stable', comment: '' }],
+      }));
+    vi.mocked(authenticatedFetch).mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        responses: [
+          ...counted('individual', 'individual', 3, 8),
+          ...counted('workshop', 'post_workshop', 2, 1),
+        ],
+      }),
+    });
+    const user = userEvent.setup({ delay: null });
+    render(<DashboardPage />);
+
+    await user.click(await screen.findByTestId('distribution-tab'));
+    await user.selectOptions(screen.getByTestId('period-filter'), '2026 H1');
+    await user.click(screen.getByTestId('distribution-chart-btn'));
+
+    const countTicks = () => {
+      const chart = screen.getByTestId('distribution-chart');
+      expect(within(chart).getByText('Number of responses')).toBeInTheDocument();
+      const ticks = [...chart.querySelectorAll('.recharts-yAxis .recharts-cartesian-axis-tick-value')].map((node) => node.textContent ?? '');
+      const values = ticks.map(Number);
+      expect(values.length).toBeGreaterThan(0);
+      expect(values.every((value) => Number.isInteger(value) && value >= 0)).toBe(true);
+      expect(values).toContain(0);
+      return values;
+    };
+
+    const individualTicks = countTicks();
+    expect(Math.max(...individualTicks)).toBeGreaterThan(3);
+    await user.click(screen.getByTestId('survey-type-post-workshop'));
+    const workshopTicks = countTicks();
+    expect(Math.max(...workshopTicks)).toBeLessThan(Math.max(...individualTicks));
+  });
+
+  it('hides Improving, Stable, and Declining labels on By Dimension cards', async () => {
+    getTeamInfoCached.mockResolvedValue(TEAM_INFO);
+    vi.mocked(authenticatedFetch).mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        responses: [
+          {
+            sessionId: 'pw-h1',
+            userId: 'pw-h1',
+            userName: 'Workshop',
+            date: '2026-03-15T00:00:00Z',
+            surveyType: 'post_workshop',
+            assessmentPeriod: '2026 H1',
+            dimensions: [
+              { dimensionId: 'mission', score: 1, trend: 'declining', comment: '' },
+              { dimensionId: 'value', score: 3, trend: 'improving', comment: '' },
+              { dimensionId: 'speed', score: 2, trend: 'stable', comment: '' },
+            ],
+          },
+          {
+            sessionId: 'pw-h2',
+            userId: 'pw-h2',
+            userName: 'Workshop',
+            date: '2026-09-15T00:00:00Z',
+            surveyType: 'post_workshop',
+            assessmentPeriod: '2026 H2',
+            dimensions: [
+              { dimensionId: 'mission', score: 3, trend: 'improving', comment: '' },
+              { dimensionId: 'value', score: 1, trend: 'declining', comment: '' },
+              { dimensionId: 'speed', score: 2, trend: 'stable', comment: '' },
+            ],
+          },
+        ],
+      }),
+    });
+    const user = userEvent.setup({ delay: null });
+    render(<DashboardPage />);
+
+    await user.click(await screen.findByTestId('trends-tab'));
+    const cards = await screen.findByTestId('dimension-trend-cards');
+    expect(within(cards).getByRole('heading', { name: 'Mission' })).toBeInTheDocument();
+    expect(within(cards).getByRole('heading', { name: 'Delivering Value' })).toBeInTheDocument();
+    expect(within(cards).getByRole('heading', { name: 'Speed' })).toBeInTheDocument();
+    expect(cards.querySelectorAll('.recharts-line-curve').length).toBeGreaterThanOrEqual(3);
+    expect(cards).not.toHaveTextContent('Improving');
+    expect(cards).not.toHaveTextContent('Stable');
+    expect(cards).not.toHaveTextContent('Declining');
+    expect(cards.querySelector('.lucide-trending-up, .lucide-trending-down, .lucide-minus')).toBeNull();
   });
 
   it('does not download a workbook when the export data request fails', async () => {

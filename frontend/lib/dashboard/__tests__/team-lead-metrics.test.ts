@@ -10,6 +10,7 @@ import {
   dashboardPeriodOptions,
   equalPeriodAverages,
   individualPeriodGroups,
+  newestPeriodGroupsFirst,
   parseDashboardResponses,
   postWorkshopTrendRows,
   responseDistribution,
@@ -149,6 +150,38 @@ describe('individual period groups', () => {
     const groups = individualPeriodGroups(rows, '2026 H2');
     expect(groups).toHaveLength(1);
     expect(groups[0].submissions.map((item) => item.userName)).toEqual(['Cara']);
+  });
+
+  it('lists All periods newest half-year first without reordering a single period or the shared groups', () => {
+    const rows = [
+      submission('old-late-date', 'individual', '2025 H1', [{ dimensionId: 'mission', score: 1 }], 'Old'),
+      submission('newest-b', 'individual', '2026 H2', [{ dimensionId: 'mission', score: 2 }], 'Ben'),
+      submission('mid', 'individual', '2024 - 1st Half', [{ dimensionId: 'mission', score: 2 }], 'Legacy'),
+      submission('newest-a', 'individual', '2026 H2', [{ dimensionId: 'mission', score: 3 }], 'Ann'),
+      submission('h1-2026', 'individual', '2026 H1', [{ dimensionId: 'mission', score: 2 }], 'H1'),
+      submission('h2-2025', 'individual', '2025 H2', [{ dimensionId: 'mission', score: 2 }], 'H2'),
+    ];
+    rows[0].date = '2026-12-01T00:00:00Z';
+    rows[1].date = '2024-01-01T00:00:00Z';
+
+    const grouped = individualPeriodGroups(rows, ALL_PERIODS);
+    const originalOrder = grouped.map((group) => group.period);
+    const newestFirst = newestPeriodGroupsFirst(grouped);
+
+    expect(newestFirst.map((group) => group.period)).toEqual([
+      '2026 H2',
+      '2026 H1',
+      '2025 H2',
+      '2025 H1',
+      '2024 - 1st Half',
+    ]);
+    expect(newestFirst[0].submissions.map((item) => item.userName)).toEqual(['Ben', 'Ann']);
+    expect(grouped.map((group) => group.period)).toEqual(originalOrder);
+    expect(originalOrder).toEqual(['2024 - 1st Half', '2025 H1', '2025 H2', '2026 H1', '2026 H2']);
+
+    const selected = individualPeriodGroups(rows, '2025 H1');
+    expect(selected.map((group) => group.period)).toEqual(['2025 H1']);
+    expect(selected[0].submissions.map((item) => item.userName)).toEqual(['Old']);
   });
 });
 

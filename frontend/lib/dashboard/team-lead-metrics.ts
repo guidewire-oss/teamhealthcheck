@@ -249,6 +249,14 @@ export function individualPeriodGroups(submissions: DashboardSubmission[], perio
 }
 
 /**
+ * Newest assessment period first for Individual Responses when every period is shown.
+ * Copies the group list. groupByPeriod stays oldest-first for trends and the workbook.
+ */
+export function newestPeriodGroupsFirst(groups: PeriodGroup[]): PeriodGroup[] {
+  return [...groups].sort((a, b) => comparePeriodsAscending(b.period, a.period));
+}
+
+/**
  * Post-workshop sessions across every stored period.
  * Periods that have no post-workshop scores are absent. A missing dimension is null, not zero.
  */

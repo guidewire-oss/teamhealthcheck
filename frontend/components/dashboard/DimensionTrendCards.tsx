@@ -1,4 +1,3 @@
-import { Minus, TrendingDown, TrendingUp } from 'lucide-react';
 import { Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { DimensionTrendCard } from '@/lib/dashboard/manager-summary';
 
@@ -27,20 +26,6 @@ export default function DimensionTrendCards({ cards }: { cards: DimensionTrendCa
             className="border rounded-xl p-3 flex flex-col gap-1.5 hover:shadow-md transition-shadow"
           >
             <h4 className="text-xs font-semibold text-gray-700 leading-tight">{card.name}</h4>
-            <div className="flex items-center gap-1 text-xs min-h-4">
-              {scoredCount >= 2 && card.direction === 'up' && <TrendingUp className="w-3.5 h-3.5 text-green-500 flex-shrink-0" />}
-              {scoredCount >= 2 && card.direction === 'down' && <TrendingDown className="w-3.5 h-3.5 text-red-500 flex-shrink-0" />}
-              {scoredCount >= 2 && card.direction === 'stable' && <Minus className="w-3.5 h-3.5 text-gray-400 flex-shrink-0" />}
-              {scoredCount >= 2 && (
-                <span
-                  className={
-                    card.direction === 'up' ? 'text-green-600' : card.direction === 'down' ? 'text-red-600' : 'text-gray-400'
-                  }
-                >
-                  {card.direction === 'up' ? 'Improving' : card.direction === 'down' ? 'Declining' : 'Stable'}
-                </span>
-              )}
-            </div>
             {card.points.length > 1 ? (
               <ResponsiveContainer width="100%" height={52}>
                 <LineChart data={card.points} margin={{ top: 4, right: 4, left: 4, bottom: 4 }}>

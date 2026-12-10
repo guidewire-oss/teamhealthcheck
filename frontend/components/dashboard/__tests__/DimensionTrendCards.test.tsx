@@ -18,7 +18,7 @@ describe('By Dimension trend line colours', () => {
     { period: '2026 H2', scores: { mission: 3, value: 1, speed: 2.05, teamwork: null } },
   ]);
 
-  it('colours improving green, stable yellow, and declining red', () => {
+  it('hides Improving, Stable, and Declining labels while keeping names and line colours', () => {
     render(<DimensionTrendCards cards={cards} />);
 
     const stroke = (dimensionId: string) => {
@@ -32,9 +32,16 @@ describe('By Dimension trend line colours', () => {
     expect(stroke('mission')).toBe('#10B981');
     expect(stroke('speed')).toBe('#F59E0B');
     expect(stroke('value')).toBe('#EF4444');
-    expect(screen.getByTestId('dimension-trend-mission')).toHaveTextContent('Improving');
-    expect(screen.getByTestId('dimension-trend-speed')).toHaveTextContent('Stable');
-    expect(screen.getByTestId('dimension-trend-value')).toHaveTextContent('Declining');
+    expect(screen.getByRole('heading', { name: 'Mission' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Speed' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Delivering Value' })).toBeInTheDocument();
+    expect(screen.getAllByTestId('trend-line').length).toBeGreaterThanOrEqual(3);
+
+    const board = screen.getByTestId('dimension-trend-cards');
+    expect(board).not.toHaveTextContent('Improving');
+    expect(board).not.toHaveTextContent('Stable');
+    expect(board).not.toHaveTextContent('Declining');
+    expect(board.querySelector('.lucide-trending-up, .lucide-trending-down, .lucide-minus, svg')).toBeNull();
   });
 
   it('does not colour a single score as stable', () => {
@@ -42,6 +49,8 @@ describe('By Dimension trend line colours', () => {
     const card = screen.getByTestId('dimension-trend-teamwork');
     expect(cards.find((item) => item.dimensionId === 'teamwork')?.direction).toBe('stable');
     expect(card.querySelector('[data-testid="trend-line"]')).toHaveAttribute('data-stroke', '#9CA3AF');
+    expect(screen.getByRole('heading', { name: 'Teamwork' })).toBeInTheDocument();
     expect(card).not.toHaveTextContent('Stable');
+    expect(card.querySelector('.lucide-minus, svg')).toBeNull();
   });
 });

@@ -18,6 +18,7 @@ import {
   dashboardPeriodOptions,
   equalPeriodAverages,
   individualPeriodGroups,
+  newestPeriodGroupsFirst,
   parseDashboardResponses,
   postWorkshopTrendRows,
   responseDistribution,
@@ -320,10 +321,10 @@ export default function DashboardPage() {
     () => [...distributionResult.rows].sort((a, b) => (a.healthScore ?? 0) - (b.healthScore ?? 0)),
     [distributionResult],
   );
-  const responseGroups = useMemo(
-    () => individualPeriodGroups(submissions, responsesPeriod),
-    [submissions, responsesPeriod],
-  );
+  const responseGroups = useMemo(() => {
+    const groups = individualPeriodGroups(submissions, responsesPeriod);
+    return responsesPeriod === ALL_PERIODS ? newestPeriodGroupsFirst(groups) : groups;
+  }, [submissions, responsesPeriod]);
   const trendPeriods = useMemo(
     () => postWorkshopTrendRows(submissions, dimensionRefs).map((row) => ({
       period: row.period,
@@ -800,7 +801,7 @@ export default function DashboardPage() {
                           /* Chart view — original grouped bar chart */
                           <div data-testid="distribution-chart" style={{ width: '100%', height: 500 }}>
                           <ResponsiveContainer width="100%" height={500}>
-                            <BarChart data={distributionResult.rows} margin={{ top: 8, right: 16, left: 0, bottom: 80 }}>
+                            <BarChart data={distributionResult.rows} margin={{ top: 8, right: 16, left: 16, bottom: 80 }}>
                               <CartesianGrid strokeDasharray="3 3" />
                               <XAxis
                                 dataKey="dimension"
@@ -810,7 +811,19 @@ export default function DashboardPage() {
                                 tick={{ fontSize: 12, fill: '#374151' }}
                                 height={80}
                               />
-                              <YAxis />
+                              <YAxis
+                                allowDecimals={false}
+                                domain={[0, 'auto']}
+                                width={72}
+                                tick={{ fontSize: 12, fill: '#374151' }}
+                                tickMargin={4}
+                                label={{
+                                  value: 'Number of responses',
+                                  angle: -90,
+                                  position: 'insideLeft',
+                                  style: { textAnchor: 'middle', fill: '#374151', fontSize: 13 },
+                                }}
+                              />
                               <Tooltip />
                               <Legend verticalAlign="top" />
                               <Bar dataKey="red" fill="#EF4444" name="Red (Poor)" />
