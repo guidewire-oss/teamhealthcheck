@@ -3,9 +3,9 @@ package acceptance_test
 import (
 	"time"
 
+	"github.com/mxschmitt/playwright-go"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"github.com/mxschmitt/playwright-go"
 )
 
 var _ = Describe("E2E: Manager Dashboard", Label("e2e"), func() {
@@ -94,41 +94,26 @@ var _ = Describe("E2E: Manager Dashboard", Label("e2e"), func() {
 				`)
 				Expect(err).NotTo(HaveOccurred())
 
-				By("Creating health check sessions with different health levels")
+				By("Creating one completed post-workshop session per team")
 				currentDate := time.Now().Format("2006-01-02")
 
-				// Create health check sessions for Team 1 (good health - avg 2.5)
+				// One completed post-workshop is allowed per team and period.
+				// Alpha answers 3 and 2 average 2.5. Beta answers 2 and 1 average 1.5.
+				// Alpha is given the later created_at, so a recency sort would list Alpha first.
+				// Worst-first health order is still Beta, then Alpha.
 				_, err = db.Exec(`
-					INSERT INTO health_check_sessions (id, team_id, user_id, date, assessment_period, completed)
+					INSERT INTO health_check_sessions (id, team_id, user_id, date, assessment_period, survey_type, completed, created_at)
 					VALUES
-						('e2e_sess1_test', 'e2e_tm1_test', 'e2e_mem1_test', $1, '2024 - 2nd Half', true),
-						('e2e_sess2_test', 'e2e_tm1_test', 'e2e_mem2_test', $1, '2024 - 2nd Half', true)
+						('e2e_sess1_test', 'e2e_tm1_test', 'e2e_ld1_test', $1, '2024 - 2nd Half', 'post_workshop', true, '2024-12-02T00:00:00Z'),
+						('e2e_sess3_test', 'e2e_tm2_test', 'e2e_ld2_test', $1, '2024 - 2nd Half', 'post_workshop', true, '2024-10-01T00:00:00Z')
 				`, currentDate)
 				Expect(err).NotTo(HaveOccurred())
 
-				// Add responses for Team 1 (average score ~2.5 - good)
 				_, err = db.Exec(`
 					INSERT INTO health_check_responses (session_id, dimension_id, score, trend, comment)
 					VALUES
 						('e2e_sess1_test', 'mission', 3, 'improving', 'Clear goals'),
 						('e2e_sess1_test', 'value', 2, 'stable', 'Good value'),
-						('e2e_sess2_test', 'mission', 3, 'stable', 'Clear mission'),
-						('e2e_sess2_test', 'value', 2, 'improving', 'Delivering well')
-				`)
-				Expect(err).NotTo(HaveOccurred())
-
-				// Create health check sessions for Team 2 (needs support - avg 1.5)
-				_, err = db.Exec(`
-					INSERT INTO health_check_sessions (id, team_id, user_id, date, assessment_period, completed)
-					VALUES
-						('e2e_sess3_test', 'e2e_tm2_test', 'e2e_mem3_test', $1, '2024 - 2nd Half', true)
-				`, currentDate)
-				Expect(err).NotTo(HaveOccurred())
-
-				// Add responses for Team 2 (average score ~1.5 - needs support)
-				_, err = db.Exec(`
-					INSERT INTO health_check_responses (session_id, dimension_id, score, trend, comment)
-					VALUES
 						('e2e_sess3_test', 'mission', 2, 'declining', 'Unclear direction'),
 						('e2e_sess3_test', 'value', 1, 'declining', 'Struggling')
 				`)
@@ -195,7 +180,7 @@ var _ = Describe("E2E: Manager Dashboard", Label("e2e"), func() {
 				})
 				betaHealth, err := betaCard.Locator("[data-testid='team-health-score']").TextContent()
 				Expect(err).NotTo(HaveOccurred())
-				Expect(betaHealth).To(ContainSubstring("1.5")) // Average of (2+1)/2
+				Expect(betaHealth).To(ContainSubstring("1.5")) // (2+1)/2
 
 				// Alpha Squad should show better health
 				alphaCard := page.Locator("[data-testid='team-health-card']").Filter(playwright.LocatorFilterOptions{
@@ -203,17 +188,17 @@ var _ = Describe("E2E: Manager Dashboard", Label("e2e"), func() {
 				})
 				alphaHealth, err := alphaCard.Locator("[data-testid='team-health-score']").TextContent()
 				Expect(err).NotTo(HaveOccurred())
-				Expect(alphaHealth).To(ContainSubstring("2.5")) // Average of (3+2+3+2)/4
+				Expect(alphaHealth).To(ContainSubstring("2.5")) // (3+2)/2
 
 				// Verify submission counts
 				By("Verifying submission counts are displayed")
 				betaSubmissions, err := betaCard.Locator("[data-testid='submission-count']").TextContent()
 				Expect(err).NotTo(HaveOccurred())
-				Expect(betaSubmissions).To(ContainSubstring("1")) // 1 submission
+				Expect(betaSubmissions).To(ContainSubstring("1")) // 1 post-workshop session
 
 				alphaSubmissions, err := alphaCard.Locator("[data-testid='submission-count']").TextContent()
 				Expect(err).NotTo(HaveOccurred())
-				Expect(alphaSubmissions).To(ContainSubstring("2")) // 2 submissions
+				Expect(alphaSubmissions).To(ContainSubstring("1")) // 1 post-workshop session, not the answer count
 
 				// Verify dimension breakdown is available
 				By("Verifying dimension-level details are accessible")
@@ -283,10 +268,10 @@ var _ = Describe("E2E: Manager Dashboard", Label("e2e"), func() {
 
 				// Create sessions in different periods
 				_, err = db.Exec(`
-					INSERT INTO health_check_sessions (id, team_id, user_id, date, assessment_period, completed)
+					INSERT INTO health_check_sessions (id, team_id, user_id, date, assessment_period, survey_type, completed)
 					VALUES
-						('e2e_sess_per1', 'e2e_tm_period', 'e2e_mgr_period', '2024-01-15', '2023 - 2nd Half', true),
-						('e2e_sess_per2', 'e2e_tm_period', 'e2e_mgr_period', '2024-07-15', '2024 - 1st Half', true)
+						('e2e_sess_per1', 'e2e_tm_period', 'e2e_mgr_period', '2024-01-15', '2023 - 2nd Half', 'post_workshop', true),
+						('e2e_sess_per2', 'e2e_tm_period', 'e2e_mgr_period', '2024-07-15', '2024 - 1st Half', 'post_workshop', true)
 				`)
 				Expect(err).NotTo(HaveOccurred())
 

@@ -1,11 +1,13 @@
 package acceptance_test
 
 import (
+	"fmt"
 	"time"
 
+	"github.com/agopalakrishnan/teams360/backend/domain/healthcheck"
+	"github.com/mxschmitt/playwright-go"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"github.com/mxschmitt/playwright-go"
 )
 
 var _ = Describe("E2E: VP Dashboard Visualizations", Label("e2e"), func() {
@@ -43,6 +45,41 @@ var _ = Describe("E2E: VP Dashboard Visualizations", Label("e2e"), func() {
 		}
 	})
 
+	// Trends shows one selected team. The chart and the no-history message are both behind that choice.
+	selectTrendTeam := func(name string) {
+		By("Selecting " + name + " for trends")
+		pill := page.Locator("button").Filter(playwright.LocatorFilterOptions{HasText: name})
+		err := pill.First().WaitFor(playwright.LocatorWaitForOptions{
+			State:   playwright.WaitForSelectorStateVisible,
+			Timeout: playwright.Float(10000),
+		})
+		Expect(err).NotTo(HaveOccurred())
+		err = pill.First().Click()
+		Expect(err).NotTo(HaveOccurred())
+	}
+
+	// Overview is grouped bars. By Dimension is the line chart. Neither is "All Teams".
+	selectTrendsSubview := func(view string) {
+		testID := "trends-dimensions-btn"
+		label := "By Dimension"
+		if view == "overview" {
+			testID = "trends-overview-btn"
+			label = "Overview"
+		}
+		By("Selecting the " + label + " trends subview")
+		button := page.Locator("[data-testid='" + testID + "']")
+		err := button.WaitFor(playwright.LocatorWaitForOptions{
+			State:   playwright.WaitForSelectorStateVisible,
+			Timeout: playwright.Float(10000),
+		})
+		Expect(err).NotTo(HaveOccurred())
+		err = button.Click()
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() (string, error) {
+			return button.GetAttribute("aria-pressed")
+		}, 5*time.Second, 200*time.Millisecond).Should(Equal("true"))
+	}
+
 	Describe("VP views aggregated radar chart", func() {
 		Context("when VP has multiple teams with health check data", func() {
 			It("should display radar chart showing aggregated health scores across all teams", func() {
@@ -74,14 +111,20 @@ var _ = Describe("E2E: VP Dashboard Visualizations", Label("e2e"), func() {
 				`)
 				Expect(err).NotTo(HaveOccurred())
 
-				// Create health check sessions
-				currentDate := time.Now().Format("2006-01-02")
+				// The stored period is the current canonical half-year, and the session date
+				// falls inside that half. H1 is January–June; H2 is July–December.
+				now := time.Now()
+				half, year := healthcheck.HalfYearOf(now)
+				radarPeriod := fmt.Sprintf("%d H%d", year, half)
+				canonicalPeriod, canonicalOK := healthcheck.CanonicalPeriod(radarPeriod)
+				Expect(canonicalOK).To(BeTrue())
+				Expect(canonicalPeriod).To(Equal(radarPeriod))
 				_, err = db.Exec(`
-					INSERT INTO health_check_sessions (id, team_id, user_id, date, assessment_period, completed)
+					INSERT INTO health_check_sessions (id, team_id, user_id, date, assessment_period, survey_type, completed)
 					VALUES
-						('e2e_vp_sess1', 'e2e_vp_team1', 'e2e_vp_radar', $1, '2024 - 2nd Half', true),
-						('e2e_vp_sess2', 'e2e_vp_team2', 'e2e_vp_radar2', $1, '2024 - 2nd Half', true)
-				`, currentDate)
+						('e2e_vp_sess1', 'e2e_vp_team1', 'e2e_vp_radar', $1, $2, 'post_workshop', true),
+						('e2e_vp_sess2', 'e2e_vp_team2', 'e2e_vp_radar', $1, $2, 'post_workshop', true)
+				`, now.Format("2006-01-02"), radarPeriod)
 				Expect(err).NotTo(HaveOccurred())
 
 				// Add responses with different scores per dimension
@@ -128,14 +171,23 @@ var _ = Describe("E2E: VP Dashboard Visualizations", Label("e2e"), func() {
 				})
 				Expect(err).NotTo(HaveOccurred())
 
-				// Select the assessment period that matches our test data
-				By("Selecting assessment period filter")
+				By("Selecting the canonical half-year that contains the workshop sessions")
 				periodFilter := page.Locator("[data-testid='period-filter']")
-				_, err = periodFilter.SelectOption(playwright.SelectOptionValues{
-					Values: &[]string{"2024 - 2nd Half"},
+				err = periodFilter.WaitFor(playwright.LocatorWaitForOptions{
+					State:   playwright.WaitForSelectorStateVisible,
+					Timeout: playwright.Float(10000),
 				})
 				Expect(err).NotTo(HaveOccurred())
-				time.Sleep(500 * time.Millisecond) // Wait for data refresh
+				Eventually(func() (int, error) {
+					return periodFilter.Locator(fmt.Sprintf("option[value='%s']", radarPeriod)).Count()
+				}, 10*time.Second, 250*time.Millisecond).Should(Equal(1))
+				_, err = periodFilter.SelectOption(playwright.SelectOptionValues{
+					Values: &[]string{radarPeriod},
+				})
+				Expect(err).NotTo(HaveOccurred())
+				selectedPeriod, err := periodFilter.InputValue()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(selectedPeriod).To(Equal(radarPeriod))
 
 				By("VP clicking on Radar tab")
 				// Click on the Radar tab to view aggregated radar chart
@@ -166,14 +218,19 @@ var _ = Describe("E2E: VP Dashboard Visualizations", Label("e2e"), func() {
 				Expect(err).NotTo(HaveOccurred())
 				Expect(visible).To(BeTrue())
 
-				// Verify dimension labels are visible in the chart
-				By("Verifying dimension labels are present")
-				Eventually(func() bool {
-					// Look for at least one dimension name in the radar chart area
-					missionLabel := page.Locator("text=Mission")
-					visible, _ := missionLabel.IsVisible()
-					return visible
-				}, 5*time.Second, 500*time.Millisecond).Should(BeTrue())
+				// Polar labels are the dimension names from HEALTH_DIMENSIONS, drawn on
+				// .recharts-polar-angle-axis-tick-value. A page-wide text=Mission locator
+				// also matches the inner tspan, and IsVisible then errors.
+				By("Verifying the radar axis shows the aggregated dimension names")
+				axisLabels := page.Locator("[data-testid='vp-radar-chart'] .recharts-polar-angle-axis-tick-value")
+				Eventually(func() ([]string, error) {
+					return axisLabels.AllTextContents()
+				}, 10*time.Second, 250*time.Millisecond).Should(ConsistOf(
+					"Mission",
+					"Delivering Value",
+					"Speed",
+					"Fun",
+				))
 			})
 		})
 	})
@@ -207,11 +264,11 @@ var _ = Describe("E2E: VP Dashboard Visualizations", Label("e2e"), func() {
 
 				// Create health check sessions across different periods (showing improvement)
 				_, err = db.Exec(`
-					INSERT INTO health_check_sessions (id, team_id, user_id, date, assessment_period, completed)
+					INSERT INTO health_check_sessions (id, team_id, user_id, date, assessment_period, survey_type, completed)
 					VALUES
-						('e2e_vp_trend_s1', 'e2e_vp_trend_team', 'e2e_vp_trends', '2023-07-15', '2023 - 1st Half', true),
-						('e2e_vp_trend_s2', 'e2e_vp_trend_team', 'e2e_vp_trends', '2024-01-15', '2023 - 2nd Half', true),
-						('e2e_vp_trend_s3', 'e2e_vp_trend_team', 'e2e_vp_trends', '2024-07-15', '2024 - 1st Half', true)
+						('e2e_vp_trend_s1', 'e2e_vp_trend_team', 'e2e_vp_trends', '2023-07-15', '2023 - 1st Half', 'post_workshop', true),
+						('e2e_vp_trend_s2', 'e2e_vp_trend_team', 'e2e_vp_trends', '2024-01-15', '2023 - 2nd Half', 'post_workshop', true),
+						('e2e_vp_trend_s3', 'e2e_vp_trend_team', 'e2e_vp_trends', '2024-07-15', '2024 - 1st Half', 'post_workshop', true)
 				`)
 				Expect(err).NotTo(HaveOccurred())
 
@@ -263,30 +320,51 @@ var _ = Describe("E2E: VP Dashboard Visualizations", Label("e2e"), func() {
 				err = trendsTab.Click()
 				Expect(err).NotTo(HaveOccurred())
 
-				// Then: Trends chart should be visible
-				By("Verifying trends chart is displayed")
-				Eventually(func() bool {
-					trendsChart := page.Locator("[data-testid='vp-trends-chart']")
-					visible, _ := trendsChart.IsVisible()
-					return visible
-				}, 10*time.Second, 500*time.Millisecond).Should(BeTrue())
+				selectTrendTeam("E2E VP Trends Squad")
 
-				// Verify the trends chart title
 				By("Verifying trends chart shows appropriate title")
 				trendsTitle := page.Locator("text=Health Trends Over Time")
 				visible, err := trendsTitle.IsVisible()
 				Expect(err).NotTo(HaveOccurred())
 				Expect(visible).To(BeTrue())
 
-				// Verify chart has rendered data lines (SVG path elements within the chart)
-				By("Verifying trends chart has rendered data lines")
-				Eventually(func() bool {
-					// Recharts renders trend lines as SVG path elements with class 'recharts-line-curve'
-					// Check that at least one line is rendered in the chart
-					chartLines := page.Locator("[data-testid='vp-trends-chart'] .recharts-line-curve")
-					count, _ := chartLines.Count()
-					return count > 0
-				}, 5*time.Second, 500*time.Millisecond).Should(BeTrue())
+				selectTrendsSubview("dimensions")
+
+				// Mission and value each have a score in all three stored periods, so each card draws a line.
+				By("Verifying By Dimension draws a line for a dimension with more than one period")
+				missionLine := page.Locator("[data-testid='vp-trends-chart'] [data-testid='dimension-trend-mission'] .recharts-line-curve")
+				Eventually(func() (int, error) {
+					return missionLine.Count()
+				}, 10*time.Second, 250*time.Millisecond).Should(BeNumerically(">", 0))
+				valueLine := page.Locator("[data-testid='vp-trends-chart'] [data-testid='dimension-trend-value'] .recharts-line-curve")
+				Eventually(func() (int, error) {
+					return valueLine.Count()
+				}, 5*time.Second, 250*time.Millisecond).Should(BeNumerically(">", 0))
+				speedCards, err := page.Locator("[data-testid='dimension-trend-speed']").Count()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(speedCards).To(Equal(0))
+
+				selectTrendsSubview("overview")
+
+				By("Verifying Overview draws grouped bars for the stored half-year periods")
+				overviewBars := page.Locator("[data-testid='vp-trends-chart'] [data-testid='manager-period-bars'] .recharts-bar-rectangle")
+				Eventually(func() (int, error) {
+					return overviewBars.Count()
+				}, 10*time.Second, 250*time.Millisecond).Should(BeNumerically(">", 0))
+				overviewLines, err := page.Locator("[data-testid='manager-period-bars'] .recharts-line-curve").Count()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(overviewLines).To(Equal(0))
+				missionCards, err := page.Locator("[data-testid='dimension-trend-mission']").Count()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(missionCards).To(Equal(0))
+				bars := page.Locator("[data-testid='manager-period-bars']")
+				for _, period := range []string{"2023 - 1st Half", "2023 - 2nd Half", "2024 - 1st Half"} {
+					label := legacyHalfYearLabel(period)
+					Eventually(func() bool {
+						visible, _ := bars.GetByText(label).IsVisible()
+						return visible
+					}, 5*time.Second, 250*time.Millisecond).Should(BeTrue(), "Overview should show %s for %s", label, period)
+				}
 			})
 		})
 
@@ -342,13 +420,36 @@ var _ = Describe("E2E: VP Dashboard Visualizations", Label("e2e"), func() {
 				err = trendsTab.Click()
 				Expect(err).NotTo(HaveOccurred())
 
-				// Then: Should show empty state
-				By("Verifying empty state message is displayed")
+				By("Verifying a team must be selected before trend data is requested")
 				Eventually(func() bool {
-					emptyMessage := page.Locator("text=No trend data available")
+					prompt := page.Locator("text=Select a team to see its post-workshop periods")
+					visible, _ := prompt.IsVisible()
+					return visible
+				}, 10*time.Second, 500*time.Millisecond).Should(BeTrue())
+
+				selectTrendTeam("E2E VP Empty Squad")
+
+				selectTrendsSubview("dimensions")
+				By("Verifying By Dimension has no line when the team has no post-workshop scores")
+				Eventually(func() bool {
+					emptyMessage := page.Locator("[data-testid='vp-trends-chart']").GetByText("No trend data available")
 					visible, _ := emptyMessage.IsVisible()
 					return visible
 				}, 10*time.Second, 500*time.Millisecond).Should(BeTrue())
+				dimensionLines, err := page.Locator("[data-testid='vp-trends-chart'] .recharts-line-curve").Count()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(dimensionLines).To(Equal(0))
+
+				selectTrendsSubview("overview")
+				By("Verifying Overview has no bars when the team has no post-workshop scores")
+				Eventually(func() bool {
+					emptyMessage := page.Locator("[data-testid='vp-trends-chart']").GetByText("No post-workshop trend data for this team")
+					visible, _ := emptyMessage.IsVisible()
+					return visible
+				}, 10*time.Second, 500*time.Millisecond).Should(BeTrue())
+				overviewBars, err := page.Locator("[data-testid='manager-period-bars'] .recharts-bar-rectangle").Count()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(overviewBars).To(Equal(0))
 			})
 		})
 	})
@@ -379,8 +480,8 @@ var _ = Describe("E2E: VP Dashboard Visualizations", Label("e2e"), func() {
 
 				currentDate := time.Now().Format("2006-01-02")
 				_, err = db.Exec(`
-					INSERT INTO health_check_sessions (id, team_id, user_id, date, assessment_period, completed)
-					VALUES ('e2e_vp_nav_sess', 'e2e_vp_nav_team', 'e2e_vp_nav', $1, '2024 - 2nd Half', true)
+					INSERT INTO health_check_sessions (id, team_id, user_id, date, assessment_period, survey_type, completed)
+					VALUES ('e2e_vp_nav_sess', 'e2e_vp_nav_team', 'e2e_vp_nav', $1, '2024 - 2nd Half', 'post_workshop', true)
 				`, currentDate)
 				Expect(err).NotTo(HaveOccurred())
 
@@ -457,6 +558,8 @@ var _ = Describe("E2E: VP Dashboard Visualizations", Label("e2e"), func() {
 				err = trendsTab.Click()
 				Expect(err).NotTo(HaveOccurred())
 
+				selectTrendTeam("E2E VP Nav Squad")
+
 				// Wait for loading spinner to disappear
 				Eventually(func() bool {
 					loadingSpinner := page.Locator(".animate-spin")
@@ -464,13 +567,10 @@ var _ = Describe("E2E: VP Dashboard Visualizations", Label("e2e"), func() {
 					return !visible
 				}, 15*time.Second, 500*time.Millisecond).Should(BeTrue())
 
-				// Should show either the chart or empty state
 				Eventually(func() bool {
 					trendsContent := page.Locator("[data-testid='vp-trends-chart']")
-					emptyState := page.Locator("text=No trend data available")
-					chartVisible, _ := trendsContent.IsVisible()
-					emptyVisible, _ := emptyState.IsVisible()
-					return chartVisible || emptyVisible
+					visible, _ := trendsContent.IsVisible()
+					return visible
 				}, 15*time.Second, 500*time.Millisecond).Should(BeTrue())
 
 				By("Clicking back to Post Workshop Survey Results tab")
