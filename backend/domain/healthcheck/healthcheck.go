@@ -217,9 +217,6 @@ type Repository interface {
 	// post-workshop surveys for teams supervised by the given manager
 	FindFinalPostWorkshopComments(ctx context.Context, managerID string, assessmentPeriod string) ([]PostWorkshopComment, error)
 
-	// FindMemberOverviewByManager aggregates pre-workshop health data from individual team-member surveys for the manager's teams; teamID filters to one team or "" for all supervised teams
-	FindMemberOverviewByManager(ctx context.Context, managerID string, teamID string, assessmentPeriod string) ([]TeamHealthSummary, error)
-
 	// FindSubmittedPeriods returns the assessment-period labels of every completed submission
 	// matching the given survey type and scope (TeamID for post_workshop, UserID for
 	// individual). This is the persisted source of truth for period-level eligibility and

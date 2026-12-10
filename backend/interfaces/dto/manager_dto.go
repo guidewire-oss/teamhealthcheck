@@ -80,13 +80,3 @@ type ManagerFinalPostWorkshopCommentsResponse struct {
 	Comments         map[string][]PostWorkshopComment `json:"comments"`
 	AssessmentPeriod string                           `json:"assessmentPeriod,omitempty"`
 } //@name ManagerFinalPostWorkshopCommentsResponse
-
-// ManagerMemberOverviewResponse represents aggregated health data based only on
-// individual team-member survey submissions (no post-workshop data), optionally
-// scoped to a single team
-type ManagerMemberOverviewResponse struct {
-	ManagerID        string              `json:"managerId"`
-	TeamID           string              `json:"teamId,omitempty"`
-	Teams            []TeamHealthSummary `json:"teams"`
-	AssessmentPeriod string              `json:"assessmentPeriod,omitempty"`
-} //@name ManagerMemberOverviewResponse

@@ -142,13 +142,6 @@ export interface ManagerFinalPostWorkshopCommentsResponse {
   assessmentPeriod?: string;
 }
 
-export interface ManagerMemberOverviewResponse {
-  managerId: string;
-  teamId?: string;
-  teams: TeamHealthSummary[];
-  assessmentPeriod?: string;
-}
-
 // =============================================================================
 // Common API Types
 // =============================================================================

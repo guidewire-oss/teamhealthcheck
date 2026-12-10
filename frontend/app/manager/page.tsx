@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { getCurrentUser, logout, authenticatedFetch, User } from '@/lib/auth';
 import { HEALTH_DIMENSIONS } from '@/lib/data';
 import { API_BASE_URL } from '@/lib/api/client';
-import { getAssessmentPeriods, getManagerFinalPostWorkshopComments, getManagerMemberOverview } from '@/lib/api/health-checks';
+import { getAssessmentPeriods, getManagerFinalPostWorkshopComments } from '@/lib/api/health-checks';
 import type { PostWorkshopComment } from '@/lib/api-types';
 import { formatScore } from '@/lib/format';
 import { formatPeriodLabel, describePeriodOptions } from '@/lib/assessment-period';
@@ -66,7 +66,7 @@ interface Subordinate {
   teamIds: string[];
 }
 
-type TabView = 'teams' | 'hierarchy' | 'summary' | 'comparison' | 'radar' | 'trends' | 'memberOverview' | 'actions';
+type TabView = 'teams' | 'hierarchy' | 'summary' | 'comparison' | 'radar' | 'trends' | 'actions';
 
 const LEVEL_STYLES: Record<string, { border: string; icon: string; label: string }> = {
   'level-1': { border: 'border-purple-500', icon: 'text-purple-600', label: 'VP' },
@@ -182,15 +182,9 @@ export default function ManagerPage() {
   const [trendsView, setTrendsView] = useState<'overview' | 'dimensions'>('dimensions');
   const [selectedTrendTeam, setSelectedTrendTeam] = useState<string>(''); // '' = all teams averaged
 
-  // Member Overview tab state
-  const [selectedMemberOverviewTeam, setSelectedMemberOverviewTeam] = useState<string>(''); // '' = all teams
-  const [memberOverviewTeams, setMemberOverviewTeams] = useState<TeamHealthSummary[]>([]);
-  const [memberOverviewLoading, setMemberOverviewLoading] = useState(false);
-  const [memberOverviewError, setMemberOverviewError] = useState<string | null>(null);
   // Monotonic request ids: only the most recent request may update state, so a slow
   // earlier response (e.g. for a previous assessment period) cannot overwrite newer data.
   const commentsRequestId = useRef(0);
-  const memberOverviewRequestId = useRef(0);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const {
     summary: actionSummary,
@@ -391,36 +385,14 @@ export default function ManagerPage() {
     }
   };
 
-  const fetchMemberOverview = async (managerId: string, teamId: string, assessmentPeriod: string) => {
-    const requestId = ++memberOverviewRequestId.current;
-    setMemberOverviewLoading(true);
-    setMemberOverviewError(null);
-    try {
-      const data = await getManagerMemberOverview(managerId, teamId || undefined, assessmentPeriod || undefined);
-      if (requestId !== memberOverviewRequestId.current) return;
-      setMemberOverviewTeams(data.teams || []);
-    } catch (err) {
-      if (requestId !== memberOverviewRequestId.current) return;
-      setMemberOverviewError('Unable to load member survey overview.');
-      console.error('Error fetching member overview:', err);
-      setMemberOverviewTeams([]);
-    } finally {
-      if (requestId === memberOverviewRequestId.current) {
-        setMemberOverviewLoading(false);
-      }
-    }
-  };
-
-  // Fetch radar/trends/member-overview data when tab or team filter changes
+  // Fetch radar/trends data when tab or team filter changes
   useEffect(() => {
     if (user && activeTab === 'radar') {
       fetchRadarData(user.id, selectedPeriod);
     } else if (user && activeTab === 'trends') {
       fetchTrendsData(user.id, selectedTrendTeam || undefined);
-    } else if (user && activeTab === 'memberOverview') {
-      fetchMemberOverview(user.id, selectedMemberOverviewTeam, selectedPeriod);
     }
-  }, [user, activeTab, selectedPeriod, selectedTrendTeam, selectedMemberOverviewTeam]);
+  }, [user, activeTab, selectedPeriod, selectedTrendTeam]);
 
   const handlePeriodChange = (period: string) => {
     setSelectedPeriod(period);
@@ -669,18 +641,6 @@ export default function ManagerPage() {
             >
               <LineChartIcon className="w-4 h-4" />
               Trends
-            </button>
-            <button
-              data-testid="member-overview-tab"
-              onClick={() => setActiveTab('memberOverview')}
-              className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors whitespace-nowrap flex items-center gap-2 ${
-                activeTab === 'memberOverview'
-                  ? 'border-indigo-500 text-indigo-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
-              }`}
-            >
-              <Users className="w-4 h-4" />
-              Member Overview
             </button>
             <button
               data-testid="hierarchy-tab"
@@ -1014,140 +974,6 @@ export default function ManagerPage() {
               </>
             ) : (
               <p className="text-gray-500 text-center py-12">No trend data available</p>
-            )}
-          </div>
-        )}
-
-        {/* Member Overview Tab */}
-        {!loading && !error && activeTab === 'memberOverview' && (
-          <div className="bg-white rounded-xl shadow-sm border p-6" data-testid="member-overview-panel">
-            <div className="mb-1">
-              <h3 className="text-xl font-semibold text-gray-900">Member Survey Overview</h3>
-              <p className="text-xs text-gray-400 mt-0.5">
-                Aggregated from team-member survey submissions only
-                {selectedMemberOverviewTeam === '' ? ' · across all your teams' : ''} — post-workshop results are excluded.
-              </p>
-            </div>
-
-            {/* Team filter pills (reused from Trends tab filter pattern) */}
-            {dashboardData && dashboardData.teams.length > 0 && (
-              <div className="mt-5 mb-5">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-medium text-gray-500 mr-1">Filter by team:</span>
-                  <button
-                    data-testid="member-overview-team-pill-all"
-                    onClick={() => setSelectedMemberOverviewTeam('')}
-                    className={`px-3 py-1 rounded-full text-xs font-medium transition-colors border ${
-                      selectedMemberOverviewTeam === ''
-                        ? 'bg-indigo-600 text-white border-indigo-600'
-                        : 'bg-white text-gray-600 border-gray-300 hover:border-indigo-400 hover:text-indigo-600'
-                    }`}
-                  >
-                    All Teams
-                  </button>
-                  {dashboardData.teams.map((team) => (
-                    <button
-                      key={team.teamId}
-                      data-testid="member-overview-team-pill"
-                      onClick={() => setSelectedMemberOverviewTeam(team.teamId)}
-                      className={`px-3 py-1 rounded-full text-xs font-medium transition-colors border ${
-                        selectedMemberOverviewTeam === team.teamId
-                          ? 'bg-indigo-600 text-white border-indigo-600'
-                          : 'bg-white text-gray-600 border-gray-300 hover:border-indigo-400 hover:text-indigo-600'
-                      }`}
-                    >
-                      {team.teamName}
-                    </button>
-                  ))}
-                </div>
-                {selectedMemberOverviewTeam !== '' && (
-                  <p className="text-xs text-indigo-500 mt-2 flex items-center gap-1">
-                    <span className="inline-block w-1.5 h-1.5 rounded-full bg-indigo-500"></span>
-                    Showing member survey results for{' '}
-                    <strong>
-                      {dashboardData.teams.find((t) => t.teamId === selectedMemberOverviewTeam)?.teamName}
-                    </strong>{' '}
-                    only
-                  </p>
-                )}
-              </div>
-            )}
-
-            {memberOverviewLoading ? (
-              <div className="flex justify-center items-center py-12">
-                <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
-              </div>
-            ) : memberOverviewError ? (
-              <div className="flex items-center gap-2 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg p-3">
-                <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                {memberOverviewError}
-              </div>
-            ) : memberOverviewTeams.length === 0 ? (
-              <p className="text-gray-500 text-center py-12">
-                No member survey data available{selectedMemberOverviewTeam ? ' for this team' : ''}.
-              </p>
-            ) : (
-              <div className="space-y-4" data-testid="member-overview-teams">
-                {memberOverviewTeams.map((team) => (
-                  <div
-                    key={team.teamId}
-                    data-testid="member-overview-team-card"
-                    className="border rounded-xl p-4"
-                  >
-                    <div className="flex justify-between items-start mb-3">
-                      <div>
-                        <h4 className="text-lg font-semibold text-gray-900">{team.teamName}</h4>
-                        <span className="text-sm text-gray-600">
-                          <strong>{team.submissionCount}</strong>{' '}
-                          {team.submissionCount === 1 ? 'member submission' : 'member submissions'}
-                        </span>
-                      </div>
-                      <div className="text-right">
-                        <div className="text-xs text-gray-500 mb-1">Member-Reported Health</div>
-                        <div
-                          className={`text-2xl font-bold px-3 py-1.5 rounded-lg border-2 ${getHealthColor(
-                            team.overallHealth
-                          )}`}
-                        >
-                          {formatHealthScore(team.overallHealth)}
-                        </div>
-                      </div>
-                    </div>
-
-                    {team.dimensions.length > 0 ? (
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                        {team.dimensions.map((dimension) => (
-                          <div
-                            key={dimension.dimensionId}
-                            className="bg-gray-50 rounded-lg p-3 border"
-                          >
-                            <div className="flex justify-between items-center mb-1">
-                              <h4 className="font-medium text-gray-900 capitalize text-sm">
-                                {dimension.dimensionId === 'value'
-                                  ? 'Delivering Value'
-                                  : dimension.dimensionId}
-                              </h4>
-                              <span
-                                className={`text-lg font-bold px-2 py-1 rounded ${getHealthColor(
-                                  dimension.avgScore
-                                )}`}
-                              >
-                                {formatHealthScore(dimension.avgScore)}
-                              </span>
-                            </div>
-                            <div className="text-xs text-gray-500">
-                              {dimension.responseCount}{' '}
-                              {dimension.responseCount === 1 ? 'response' : 'responses'}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="text-sm text-gray-500 italic">No member survey responses yet</p>
-                    )}
-                  </div>
-                ))}
-              </div>
             )}
           </div>
         )}
