@@ -15,6 +15,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import DashboardPage from '../page';
+import { authenticatedFetch, getCurrentUser } from '@/lib/auth';
+import { getAssessmentPeriods } from '@/lib/api/health-checks';
 
 const push = vi.fn();
 const router = { push };
@@ -24,12 +26,12 @@ vi.mock('next/navigation', () => ({
 }));
 
 vi.mock('@/lib/auth', () => ({
-  getCurrentUser: () => ({
+  getCurrentUser: vi.fn(() => ({
     id: 'lead-1',
     name: 'Taylor Lead',
     hierarchyLevelId: 'level-4',
     teamIds: ['team-1'],
-  }),
+  })),
   logout: vi.fn(),
   authenticatedFetch: vi.fn().mockResolvedValue({ ok: false, status: 404 }),
 }));
@@ -37,7 +39,7 @@ vi.mock('@/lib/auth', () => ({
 vi.mock('@/lib/org-config', () => ({
   getOrgConfig: () => ({ companyName: 'Acme' }),
   getHierarchyLevel: () => ({ id: 'level-4', name: 'Team Lead' }),
-  getUserPermissions: () => ({}),
+  getUserPermissions: () => ({ canExportData: true }),
 }));
 
 const getTeamInfoCached = vi.fn();
@@ -73,6 +75,14 @@ describe('Team Lead dashboard: assessment period selection modal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.setSystemTime(new Date(2026, 8, 22)); // Sep 22, 2026 -> auto period "2026 H2"
+    vi.mocked(getCurrentUser).mockReturnValue({
+      id: 'lead-1',
+      name: 'Taylor Lead',
+      hierarchyLevelId: 'level-4',
+      teamIds: ['team-1'],
+    });
+    vi.mocked(authenticatedFetch).mockResolvedValue({ ok: false, status: 404 });
+    vi.mocked(getAssessmentPeriods).mockResolvedValue([]);
     getTeamInfoCached.mockResolvedValue(TEAM_INFO);
     checkSurveyEligibility.mockResolvedValue({ eligible: true });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
@@ -495,5 +505,209 @@ describe('Team Lead dashboard: assessment period selection modal', () => {
       // Sep 2026: this year's two half-years. Earlier years are always rejected as "past".
       expect(options).toEqual(['H2 2026 (current)', 'H1 2026']);
     });
+  });
+});
+
+function dimension(dimensionId: string, score: number) {
+  return { dimensionId, score, trend: 'stable', comment: '' };
+}
+
+function session(id: string, userName: string, surveyType: string, assessmentPeriod: string, score: number) {
+  return {
+    sessionId: id,
+    userId: id,
+    userName,
+    date: '2026-03-15T00:00:00Z',
+    surveyType,
+    assessmentPeriod,
+    dimensions: [dimension('mission', score)],
+  };
+}
+
+describe('Team Lead dashboard tab settings', () => {
+  const sessions = [
+    ...[1, 1].map((score, index) => session(`h1-${index}`, `H1 Member ${index}`, 'individual', '2026 H1', score)),
+    ...Array.from({ length: 8 }, (_, index) => session(`h2-${index}`, `H2 Member ${index}`, 'individual', '2026 H2', 3)),
+    session('workshop', 'Workshop', 'post_workshop', '2026 H1', 1),
+  ];
+
+  beforeEach(() => {
+    vi.mocked(getAssessmentPeriods).mockResolvedValue(['2026 H1', '2025 H2']);
+    vi.mocked(authenticatedFetch).mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ responses: sessions }),
+    });
+  });
+
+  it('keeps each tab’s period and survey type, and weights radar periods equally', async () => {
+    const user = userEvent.setup({ delay: null });
+    render(<DashboardPage />);
+
+    await waitFor(() => expect(screen.getByTestId('radar-dimension-averages')).toHaveTextContent('mission=2'));
+    expect(screen.getByTestId('radar-dimension-averages')).not.toHaveTextContent('mission=2.6');
+    expect(screen.getByTestId('score-band-legend')).toBeInTheDocument();
+    expect(screen.getByTestId('survey-type-individual')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByTestId('period-filter')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('distribution-tab'));
+    expect(screen.queryByTestId('score-band-legend')).not.toBeInTheDocument();
+    const distributionToggle = screen.getByTestId('survey-type-toggle');
+    const distributionPeriod = await screen.findByTestId('period-filter');
+    const distributionHeading = screen.getByRole('heading', { name: 'Response Distribution' });
+    expect(distributionToggle.compareDocumentPosition(distributionPeriod) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(distributionPeriod.compareDocumentPosition(distributionHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(distributionHeading.compareDocumentPosition(screen.getByTestId('distribution-breakdown-btn')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(distributionPeriod).toHaveValue('2026 H2');
+    expect(within(distributionPeriod).queryByRole('option', { name: 'All periods' })).not.toBeInTheDocument();
+    await user.selectOptions(distributionPeriod, '2026 H1');
+    await user.click(screen.getByTestId('survey-type-post-workshop'));
+    expect(screen.getByText('1 resp.')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('radar-tab'));
+    expect(screen.getByTestId('survey-type-individual')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('radar-dimension-averages')).toHaveTextContent('mission=2');
+    expect(screen.queryByTestId('period-filter')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('distribution-tab'));
+    expect(screen.getByTestId('period-filter')).toHaveValue('2026 H1');
+    expect(screen.getByTestId('survey-type-post-workshop')).toHaveAttribute('aria-pressed', 'true');
+
+    await user.click(screen.getByTestId('responses-tab'));
+    const responsesTitle = screen.getByRole('heading', { name: 'Individual Team Responses' });
+    const responsesPeriod = screen.getByTestId('period-filter');
+    const firstPeriodHeading = screen.getAllByTestId('period-heading')[0];
+    expect(responsesTitle.compareDocumentPosition(responsesPeriod) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(responsesPeriod.compareDocumentPosition(firstPeriodHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(firstPeriodHeading.compareDocumentPosition(screen.getByTestId('matrix-view-btn')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(responsesPeriod).toHaveValue('2026 H2');
+    expect(within(responsesPeriod).getByRole('option', { name: 'All periods' })).toBeInTheDocument();
+    expect(screen.queryByTestId('score-band-legend')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('survey-type-toggle')).not.toBeInTheDocument();
+    expect(screen.queryByText('Workshop')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('trends-tab'));
+    expect(screen.getByTestId('trends-dimensions-btn')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('dimension-trend-mission')).toBeInTheDocument();
+    expect(screen.queryByTestId('manager-period-bars')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('trends-overview-btn'));
+    expect(screen.getByTestId('manager-period-bars')).toBeInTheDocument();
+    expect(screen.queryByTestId('dimension-trend-cards')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('score-band-legend')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('period-filter')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('survey-type-toggle')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('actions-tab'));
+    expect(screen.queryByTestId('score-band-legend')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('period-filter')).not.toBeInTheDocument();
+    expect(screen.queryByText(/^[0-9]\.[0-9]$/)).not.toBeInTheDocument();
+  });
+
+  it('starts cards expanded for one period and collapsed for all periods, without locking later toggles', async () => {
+    const user = userEvent.setup({ delay: null });
+    render(<DashboardPage />);
+
+    await user.click(await screen.findByTestId('responses-tab'));
+    await user.click(screen.getByTestId('cards-view-btn'));
+    const firstCard = await screen.findByTestId('response-card-toggle-h2-0');
+    expect(firstCard).toHaveAttribute('aria-expanded', 'true');
+
+    await user.selectOptions(screen.getByTestId('period-filter'), 'all');
+    expect(screen.getByTestId('response-card-toggle-h1-0')).toHaveAttribute('aria-expanded', 'false');
+    await user.click(screen.getByTestId('response-card-toggle-h1-0'));
+    expect(screen.getByTestId('response-card-toggle-h1-0')).toHaveAttribute('aria-expanded', 'true');
+
+    await user.click(screen.getByTestId('distribution-tab'));
+    await user.selectOptions(screen.getByTestId('period-filter'), '2025 H2');
+    await user.click(screen.getByTestId('responses-tab'));
+    expect(screen.getByTestId('response-card-toggle-h1-0')).toHaveAttribute('aria-expanded', 'true');
+
+    await user.click(screen.getByTestId('matrix-view-btn'));
+    await user.click(screen.getByTestId('cards-view-btn'));
+    expect(screen.getByTestId('response-card-toggle-h1-0')).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('shows the empty current half instead of an older period, including on 22 December', async () => {
+    vi.setSystemTime(new Date(2026, 11, 22));
+    vi.mocked(authenticatedFetch).mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ responses: [session('old', 'Old Member', 'individual', '2025 H2', 3)] }),
+    });
+    const user = userEvent.setup({ delay: null });
+    render(<DashboardPage />);
+
+    await user.click(await screen.findByTestId('distribution-tab'));
+    expect(screen.getByTestId('period-filter')).toHaveValue('2026 H2');
+    expect(screen.getByText('No distribution data available')).toBeInTheDocument();
+    expect(screen.queryByText('Old Member')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('radar-tab'));
+    await waitFor(() => expect(screen.getByTestId('radar-dimension-averages')).toHaveTextContent('mission=3'));
+  });
+
+  it('ignores a late response from the previously selected pod', async () => {
+    vi.mocked(getCurrentUser).mockReturnValue({
+      id: 'lead-1',
+      name: 'Taylor Lead',
+      hierarchyLevelId: 'level-4',
+      teamIds: ['team-a', 'team-b'],
+    });
+    getTeamInfoCached.mockImplementation(async (id: string) => ({
+      id,
+      name: id === 'team-b' ? 'Beta Squad' : 'Alpha Squad',
+      cadence: 'half-yearly',
+      members: [],
+    }));
+    let releaseAlpha: (value: unknown) => void = () => {};
+    vi.mocked(authenticatedFetch).mockImplementation((url: RequestInfo) => {
+      const target = String(url);
+      if (target.includes('/dashboard/individual-responses') && target.includes('/teams/team-a/')) {
+        return new Promise((resolve) => {
+          releaseAlpha = () => resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              responses: [
+                session('alpha', 'Alpha Only', 'individual', '2026 H2', 1),
+                session('alpha-pw', 'Alpha Workshop', 'post_workshop', '2024 H1', 2),
+              ],
+            }),
+          });
+        });
+      }
+      if (target.includes('/dashboard/individual-responses') && target.includes('/teams/team-b/')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ responses: [session('beta', 'Beta Only', 'individual', '2026 H2', 3)] }),
+        });
+      }
+      return Promise.resolve({ ok: false, status: 404, json: async () => ({}) });
+    });
+
+    const user = userEvent.setup({ delay: null });
+    render(<DashboardPage />);
+    await user.selectOptions(await screen.findByTestId('team-selector'), 'team-b');
+    await user.click(await screen.findByTestId('responses-tab'));
+    expect(await screen.findByText('Beta Only')).toBeInTheDocument();
+
+    releaseAlpha(undefined);
+    await waitFor(() => expect(screen.getByText('Beta Only')).toBeInTheDocument());
+    expect(screen.queryByText('Alpha Only')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('trends-tab'));
+    expect(screen.getByText('No trend data available')).toBeInTheDocument();
+    expect(screen.queryByTestId('dimension-trend-mission')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('trends-overview-btn'));
+    expect(screen.getByText('No post-workshop trend data for this team')).toBeInTheDocument();
+  });
+
+  it('does not download a workbook when the export data request fails', async () => {
+    const user = userEvent.setup({ delay: null });
+    render(<DashboardPage />);
+    await screen.findByTestId('export-excel-btn');
+    vi.mocked(authenticatedFetch).mockResolvedValue({ ok: false, status: 500 });
+    await user.click(screen.getByTestId('export-excel-btn'));
+    expect(await screen.findByTestId('export-error')).toHaveTextContent('Nothing was downloaded');
   });
 });
