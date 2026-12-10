@@ -2,20 +2,22 @@ package acceptance_test
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
+	"github.com/agopalakrishnan/teams360/backend/domain/healthcheck"
+	"github.com/mxschmitt/playwright-go"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"github.com/mxschmitt/playwright-go"
 )
 
 var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 	/*
 	 * This test suite verifies the COMPLETE data flow:
-	 * 1. Team member submits health check survey with KNOWN values
-	 * 2. Manager logs in and views dashboard
-	 * 3. Dashboard shows EXACT data that was submitted
+	 * 1. Team member submits an individual survey with known values
+	 * 2. Manager logs in and views the post-workshop card
+	 * 3. That individual survey is stored, and it is excluded from the card
 	 *
 	 * This is the most critical test - it catches disconnects between
 	 * frontend submission and backend/dashboard display.
@@ -35,9 +37,9 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 		}
 	})
 
-	Describe("Team member submits survey, manager verifies data", func() {
+	Describe("Team member submits an individual survey", func() {
 		Context("when a team member submits a complete health check", func() {
-			It("should be visible on manager dashboard with correct scores", func() {
+			It("should be stored and excluded from the manager post-workshop card", func() {
 				// ========================================
 				// SETUP: Use existing seeded users (e2e_demo, e2e_manager1)
 				// Create a unique team just for this test to track data flow
@@ -45,9 +47,9 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 				By("Setting up test team with existing seeded users")
 
 				// Use existing seeded users (from suite_test.go)
-				testMemberID := "e2e_demo"     // Team member - can login with password "demo"
+				testMemberID := "e2e_demo"      // Team member - can login with password "demo"
 				testManagerID := "e2e_manager1" // Manager - can login with password "demo"
-				testLeadID := "e2e_lead1"      // Lead - already seeded
+				testLeadID := "e2e_lead1"       // Lead - already seeded
 				testTeamID := fmt.Sprintf("flow_team_%d", time.Now().UnixNano())
 				const flowTeamName = "Complete Flow Test Team"
 
@@ -262,7 +264,7 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 				// ========================================
 				// STEP 5: Verify team data on manager dashboard
 				// ========================================
-				By("Verifying submitted data appears on manager dashboard")
+				By("Verifying the individual survey is excluded from the post-workshop card")
 
 				// e2e_manager1 supervises this test's team. Scope every check to that
 				// team's own card, so another team's data cannot satisfy them.
@@ -274,19 +276,18 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 					return visible
 				}, 15*time.Second, 500*time.Millisecond).Should(BeTrue(), flowTeamName+" should appear on manager dashboard")
 
-				// Verify health score is displayed for this team
-				Eventually(func() bool {
+				// The survey above is an individual submission. The manager card counts
+				// completed post-workshop sessions only, so this team stays unscored.
+				Eventually(func() string {
 					text, _ := teamCard.Locator("[data-testid='team-health-score']").First().TextContent()
-					GinkgoWriter.Printf("Found health score display: %s\n", text)
-					return text != ""
-				}, 10*time.Second, 500*time.Millisecond).Should(BeTrue(), "Health score should be displayed")
+					return strings.Join(strings.Fields(text), " ")
+				}, 10*time.Second, 500*time.Millisecond).Should(Equal("N/A"), "an individual survey should not score the post-workshop card")
 
-				// The team is new and holds exactly the one survey submitted above.
 				Eventually(func() string {
 					text, _ := teamCard.Locator("[data-testid='submission-count']").First().TextContent()
 					GinkgoWriter.Printf("Found submission count: %s\n", text)
 					return strings.Join(strings.Fields(text), " ")
-				}, 10*time.Second, 500*time.Millisecond).Should(Equal("1 submission"), "the manager should see the submission made to this team")
+				}, 10*time.Second, 500*time.Millisecond).Should(Equal("0 submissions"), "an individual survey should not count as a post-workshop submission")
 
 				// ========================================
 				// STEP 6: Verify dimension breakdown
@@ -334,25 +335,76 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 
 		Context("when multiple team members submit surveys", func() {
 			It("should show aggregated scores on manager dashboard", func() {
-				// ========================================
-				// SETUP: Use existing seeded users for authentication
-				// Create unique team with data for aggregation test
-				// ========================================
-				By("Setting up team with multiple members using seeded users")
+				// Dedicated users and one team. Shared seeded users are not members and are not deleted.
+				const (
+					testManagerID = "e2e_flow_manager"
+					testLeadID    = "e2e_flow_lead"
+					testTeamID    = "e2e_flow_agg_team"
+				)
+				memberIDs := []string{"e2e_flow_member1", "e2e_flow_member2", "e2e_flow_member3"}
+				ownerIDs := append([]string{testManagerID, testLeadID}, memberIDs...)
 
-				// Use existing seeded users (from suite_test.go)
-				testManagerID := "e2e_manager1" // Can login with password "demo"
-				testLeadID := "e2e_lead1"       // Already seeded
-				testTeamID := fmt.Sprintf("agg_team_%d", time.Now().UnixNano())
+				removeFlowFixture := func() error {
+					if _, err := db.Exec(`
+						DELETE FROM health_check_responses
+						WHERE session_id IN (
+							SELECT id FROM health_check_sessions
+							WHERE team_id = $1 OR user_id IN ($2, $3, $4, $5, $6)
+						)
+					`, testTeamID, ownerIDs[0], ownerIDs[1], ownerIDs[2], ownerIDs[3], ownerIDs[4]); err != nil {
+						return err
+					}
+					if _, err := db.Exec(`
+						DELETE FROM health_check_sessions
+						WHERE team_id = $1 OR user_id IN ($2, $3, $4, $5, $6)
+					`, testTeamID, ownerIDs[0], ownerIDs[1], ownerIDs[2], ownerIDs[3], ownerIDs[4]); err != nil {
+						return err
+					}
+					if _, err := db.Exec(`DELETE FROM action_items WHERE team_id = $1`, testTeamID); err != nil {
+						return err
+					}
+					if _, err := db.Exec(`DELETE FROM teams WHERE id = $1`, testTeamID); err != nil {
+						return err
+					}
+					_, err := db.Exec(`DELETE FROM users WHERE id IN ($1, $2, $3, $4, $5)`, ownerIDs[0], ownerIDs[1], ownerIDs[2], ownerIDs[3], ownerIDs[4])
+					return err
+				}
+				Expect(removeFlowFixture()).To(Succeed())
+				DeferCleanup(removeFlowFixture)
 
-				// Use the seeded team members for this test
-				memberIDs := []string{"e2e_demo", "e2e_member1", "e2e_member2"}
+				By("Setting up a dedicated half-yearly team, manager, lead, and members")
 
-				// Create team
+				// H1 is January–June and H2 is July–December. Storage form is "YYYY H1"/"YYYY H2".
+				now := time.Now()
+				half, year := healthcheck.HalfYearOf(now)
+				workshopPeriod := fmt.Sprintf("%d H%d", year, half)
+				canonicalPeriod, canonicalOK := healthcheck.CanonicalPeriod(workshopPeriod)
+				Expect(canonicalOK).To(BeTrue())
+				Expect(canonicalPeriod).To(Equal(workshopPeriod))
+				Expect(healthcheck.CurrentlyOpenPeriods(now)).To(ContainElement(workshopPeriod))
+				workshopLabel := healthcheck.ActiveHalfYearPeriod(now)
+
 				_, err := db.Exec(`
+					INSERT INTO users (id, username, email, full_name, hierarchy_level_id, reports_to, password_hash)
+					VALUES ($1, $1, 'e2e_flow_manager@teams360.demo', 'E2E Flow Manager', 'level-3', NULL, $2)
+				`, testManagerID, DemoPasswordHash)
+				Expect(err).NotTo(HaveOccurred())
+				_, err = db.Exec(`
+					INSERT INTO users (id, username, email, full_name, hierarchy_level_id, reports_to, password_hash)
+					VALUES ($1, $1, 'e2e_flow_lead@teams360.demo', 'E2E Flow Lead', 'level-4', $2, $3)
+				`, testLeadID, testManagerID, DemoPasswordHash)
+				Expect(err).NotTo(HaveOccurred())
+				for i, memberID := range memberIDs {
+					_, err = db.Exec(`
+						INSERT INTO users (id, username, email, full_name, hierarchy_level_id, reports_to, password_hash)
+						VALUES ($1, $1, $2, $3, 'level-5', $4, $5)
+					`, memberID, memberID+"@teams360.demo", fmt.Sprintf("E2E Flow Member %d", i+1), testLeadID, DemoPasswordHash)
+					Expect(err).NotTo(HaveOccurred())
+				}
+
+				_, err = db.Exec(`
 					INSERT INTO teams (id, name, team_lead_id, cadence)
-					VALUES ($1, 'Aggregation Test Team', $2, 'monthly')
-					ON CONFLICT (id) DO NOTHING
+					VALUES ($1, 'Aggregation Test Team', $2, 'half-yearly')
 				`, testTeamID, testLeadID)
 				Expect(err).NotTo(HaveOccurred())
 				// Remove the team when the spec ends: its memberships would otherwise give
@@ -360,22 +412,20 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 				// appear for every later spec that logs in as them.
 				DeferCleanup(removeTeamFixture, testTeamID)
 
-				// Add members to team
-				for _, memberID := range memberIDs {
-					_, insertErr := db.Exec(`
+				for _, memberID := range append([]string{testLeadID}, memberIDs...) {
+					_, err = db.Exec(`
 						INSERT INTO team_members (team_id, user_id)
 						VALUES ($1, $2)
-						ON CONFLICT (team_id, user_id) DO NOTHING
 					`, testTeamID, memberID)
-					Expect(insertErr).NotTo(HaveOccurred(), "Failed to add member %s to team %s", memberID, testTeamID)
+					Expect(err).NotTo(HaveOccurred())
 				}
 
-				// Assign manager to supervise team
 				_, err = db.Exec(`
 					INSERT INTO team_supervisors (team_id, user_id, hierarchy_level_id, position)
-					VALUES ($1, $2, 'level-3', 1)
-					ON CONFLICT (team_id, user_id) DO NOTHING
-				`, testTeamID, testManagerID)
+					VALUES
+						($1, $2, 'level-4', 1),
+						($1, $3, 'level-3', 2)
+				`, testTeamID, testLeadID, testManagerID)
 				Expect(err).NotTo(HaveOccurred())
 
 				// ========================================
@@ -385,19 +435,19 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 				// Member 3: All Red (1) - avg 1.0
 				// Team average should be: (3+2+1)/3 = 2.0
 				// ========================================
-				By("Creating health check sessions with known scores")
+				By("Creating individual health check sessions for the current half-year")
 
 				dimensions := []string{"mission", "value", "speed", "fun", "health", "learning", "support", "pawns", "release", "process", "teamwork"}
 				scores := []int{3, 2, 1} // Each member gets different score
 
 				for i, memberID := range memberIDs {
-					sessionID := fmt.Sprintf("agg_session_%d_%d", i, time.Now().UnixNano())
+					sessionID := fmt.Sprintf("e2e_flow_ind_%d", i+1)
 					score := scores[i]
 
 					_, err = db.Exec(`
-						INSERT INTO health_check_sessions (id, team_id, user_id, date, assessment_period, completed)
-						VALUES ($1, $2, $3, CURRENT_DATE, '2025 - 1st Half', true)
-					`, sessionID, testTeamID, memberID)
+						INSERT INTO health_check_sessions (id, team_id, user_id, date, assessment_period, survey_type, completed)
+						VALUES ($1, $2, $3, CURRENT_DATE, $4, 'individual', true)
+					`, sessionID, testTeamID, memberID, workshopPeriod)
 					Expect(err).NotTo(HaveOccurred())
 
 					for _, dim := range dimensions {
@@ -409,59 +459,219 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 					}
 				}
 
-				// ========================================
-				// Manager logs in and verifies aggregated data
-				// ========================================
-				By("Manager logging in to verify aggregated scores")
+				// The three individual sessions stay individual. Post Workshop counts only a workshop.
+				By("Manager confirming individual surveys do not count as post-workshop submissions")
+				loginManager := func() {
+					_, err = page.Goto(frontendURL + "/login")
+					Expect(err).NotTo(HaveOccurred())
+					err = page.Locator("input[name='username']").Fill(testManagerID)
+					Expect(err).NotTo(HaveOccurred())
+					err = page.Locator("input[name='password']").Fill("demo")
+					Expect(err).NotTo(HaveOccurred())
+					err = page.Locator("button[type='submit']").Click()
+					Expect(err).NotTo(HaveOccurred())
+					Eventually(func() string {
+						return page.URL()
+					}, 10*time.Second, 500*time.Millisecond).Should(ContainSubstring("/manager"))
+					dismissOnboardingIfVisible(page)
+				}
+				teamCard := func() playwright.Locator {
+					return page.Locator("[data-testid='team-health-card']").Filter(playwright.LocatorFilterOptions{
+						HasText: "Aggregation Test Team",
+					})
+				}
 
-				_, err = page.Goto(frontendURL + "/login")
+				selectManagerPeriod := func() {
+					filter := page.Locator("[data-testid='period-filter']")
+					err = filter.WaitFor(playwright.LocatorWaitForOptions{
+						State:   playwright.WaitForSelectorStateVisible,
+						Timeout: playwright.Float(10000),
+					})
+					Expect(err).NotTo(HaveOccurred())
+					Eventually(func() (int, error) {
+						return filter.Locator(fmt.Sprintf("option[value='%s']", workshopPeriod)).Count()
+					}, 10*time.Second, 250*time.Millisecond).Should(Equal(1))
+					_, err = filter.SelectOption(playwright.SelectOptionValues{Values: &[]string{workshopPeriod}})
+					Expect(err).NotTo(HaveOccurred())
+					selected, selectErr := filter.InputValue()
+					Expect(selectErr).NotTo(HaveOccurred())
+					Expect(selected).To(Equal(workshopPeriod))
+				}
+
+				loginManager()
+				selectManagerPeriod()
+				Eventually(func() bool {
+					visible, _ := teamCard().IsVisible()
+					return visible
+				}, 15*time.Second, 500*time.Millisecond).Should(BeTrue())
+				Eventually(func() (string, error) {
+					return teamCard().Locator("[data-testid='submission-count']").TextContent()
+				}, 10*time.Second, 500*time.Millisecond).Should(ContainSubstring("0 submission"))
+				Eventually(func() (string, error) {
+					return teamCard().Locator("[data-testid='team-health-score']").TextContent()
+				}, 10*time.Second, 500*time.Millisecond).Should(ContainSubstring("N/A"))
+				Eventually(func() (string, error) {
+					return page.Locator("[data-testid='workshop-period-label']").TextContent()
+				}, 10*time.Second, 500*time.Millisecond).Should(ContainSubstring(workshopLabel))
+
+				err = page.Locator("button:has-text('Logout')").Click()
 				Expect(err).NotTo(HaveOccurred())
-
-				err = page.Locator("input[name='username']").Fill(testManagerID)
-				Expect(err).NotTo(HaveOccurred())
-
-				err = page.Locator("input[name='password']").Fill("demo")
-				Expect(err).NotTo(HaveOccurred())
-
-				err = page.Locator("button[type='submit']").Click()
-				Expect(err).NotTo(HaveOccurred())
-
 				Eventually(func() string {
 					return page.URL()
-				}, 10*time.Second, 500*time.Millisecond).Should(ContainSubstring("/manager"))
+				}, 10*time.Second, 500*time.Millisecond).Should(ContainSubstring("/login"))
 
-				// ========================================
-				// Verify aggregated data
-				// ========================================
-				By("Verifying aggregated health metrics")
+				// The team lead records one workshop. Every dimension is Yellow (2), so the
+				// post-workshop average is 2.0 and the session count is 1, not the 3 individuals.
+				By("Team lead submitting the post-workshop survey for this team")
+				_, err = page.Goto(frontendURL + "/login")
+				Expect(err).NotTo(HaveOccurred())
+				err = page.Locator("input[name='username']").Fill(testLeadID)
+				Expect(err).NotTo(HaveOccurred())
+				err = page.Locator("input[name='password']").Fill("demo")
+				Expect(err).NotTo(HaveOccurred())
+				err = page.Locator("button[type='submit']").Click()
+				Expect(err).NotTo(HaveOccurred())
+				Eventually(func() string {
+					return page.URL()
+				}, 10*time.Second, 500*time.Millisecond).Should(ContainSubstring("/dashboard"))
+				dismissOnboardingIfVisible(page)
 
-				// Wait for team to appear
 				Eventually(func() bool {
-					teamText := page.Locator("text=Aggregation Test Team")
-					visible, _ := teamText.First().IsVisible()
+					loading := page.Locator("text=Loading...")
+					visible, _ := loading.IsVisible()
+					return !visible
+				}, 20*time.Second, 500*time.Millisecond).Should(BeTrue())
+				teamSelector := page.Locator("[data-testid='team-selector']")
+				if visible, _ := teamSelector.IsVisible(); visible {
+					_, err = teamSelector.SelectOption(playwright.SelectOptionValues{Values: &[]string{testTeamID}})
+					Expect(err).NotTo(HaveOccurred())
+					selectedTeam, selectErr := teamSelector.InputValue()
+					Expect(selectErr).NotTo(HaveOccurred())
+					Expect(selectedTeam).To(Equal(testTeamID))
+				}
+
+				workshopBtn := page.Locator("[data-testid='post-workshop-survey-button']")
+				err = workshopBtn.WaitFor(playwright.LocatorWaitForOptions{
+					State:   playwright.WaitForSelectorStateVisible,
+					Timeout: playwright.Float(10000),
+				})
+				Expect(err).NotTo(HaveOccurred())
+				err = workshopBtn.Click()
+				Expect(err).NotTo(HaveOccurred())
+				periodSelect := page.Locator("[data-testid='take-survey-period-select']")
+				err = periodSelect.WaitFor(playwright.LocatorWaitForOptions{
+					State:   playwright.WaitForSelectorStateVisible,
+					Timeout: playwright.Float(10000),
+				})
+				Expect(err).NotTo(HaveOccurred())
+				Eventually(func() (int, error) {
+					return periodSelect.Locator(fmt.Sprintf("option[value='%s']", workshopPeriod)).Count()
+				}, 10*time.Second, 250*time.Millisecond).Should(Equal(1),
+					"half-yearly cadence should offer the current H1/H2 period, not a month such as 2026 Dec")
+				_, err = periodSelect.SelectOption(playwright.SelectOptionValues{Values: &[]string{workshopPeriod}})
+				Expect(err).NotTo(HaveOccurred())
+				chosenPeriod, err := periodSelect.InputValue()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(chosenPeriod).To(Equal(workshopPeriod))
+				err = page.Locator("[data-testid='period-selection-confirm-button']").Click()
+				Expect(err).NotTo(HaveOccurred())
+				Eventually(func() string {
+					return page.URL()
+				}, 10*time.Second, 500*time.Millisecond).Should(ContainSubstring("/survey"))
+				Expect(page.URL()).To(ContainSubstring("type=post_workshop"))
+				Expect(page.URL()).To(ContainSubstring(testTeamID))
+				Expect(page.URL()).To(Or(
+					ContainSubstring("period="+workshopPeriod),
+					ContainSubstring("period="+url.PathEscape(workshopPeriod)),
+					ContainSubstring("period="+url.QueryEscape(workshopPeriod)),
+				))
+				Eventually(func() (string, error) {
+					return page.Locator("[data-testid='selected-period']").TextContent()
+				}, 10*time.Second, 250*time.Millisecond).Should(ContainSubstring(workshopLabel))
+
+				Eventually(func() bool {
+					visible, _ := page.Locator("button[data-score='2']").First().IsVisible()
 					return visible
 				}, 15*time.Second, 500*time.Millisecond).Should(BeTrue())
 
-				// Verify submission count shows 3
-				Eventually(func() bool {
-					// Look for "3 submissions" or similar
-					countText := page.Locator("[data-testid='submission-count']:has-text('3')").Or(page.Locator("text=3 submissions")).Or(page.Locator("text=submissions: 3"))
-					visible, _ := countText.First().IsVisible()
-					return visible
-				}, 10*time.Second, 500*time.Millisecond).Should(BeTrue(), "Should show 3 submissions")
+				for i := 0; i < 11; i++ {
+					scoreBtn := page.Locator("button[data-score='2']").First()
+					Eventually(func() bool {
+						visible, _ := scoreBtn.IsVisible()
+						return visible
+					}, 5*time.Second, 200*time.Millisecond).Should(BeTrue())
+					err = scoreBtn.Click()
+					Expect(err).NotTo(HaveOccurred())
+					trendBtn := page.Locator("button[data-trend='stable']").First()
+					Eventually(func() bool {
+						visible, _ := trendBtn.IsVisible()
+						return visible
+					}, 5*time.Second, 200*time.Millisecond).Should(BeTrue())
+					err = trendBtn.Click()
+					Expect(err).NotTo(HaveOccurred())
+					if i < 10 {
+						err = page.Locator("button:has-text('Next')").First().Click()
+						Expect(err).NotTo(HaveOccurred())
+					} else {
+						err = page.Locator("button:has-text('Submit Responses')").First().Click()
+						Expect(err).NotTo(HaveOccurred())
+						err = page.Locator("[data-testid='submit-confirm-accept']").Click()
+						Expect(err).NotTo(HaveOccurred())
+					}
+				}
+				err = page.Locator("[data-testid='thank-you-page']").WaitFor(playwright.LocatorWaitForOptions{
+					State:   playwright.WaitForSelectorStateVisible,
+					Timeout: playwright.Float(15000),
+				})
+				Expect(err).NotTo(HaveOccurred())
+				err = page.Locator("[data-testid='thank-you-nav-button']").Click()
+				Expect(err).NotTo(HaveOccurred())
+				Eventually(func() string {
+					return page.URL()
+				}, 10*time.Second, 500*time.Millisecond).Should(ContainSubstring("/dashboard"))
+				err = page.Locator("button:has-text('Logout')").Click()
+				Expect(err).NotTo(HaveOccurred())
+				Eventually(func() string {
+					return page.URL()
+				}, 10*time.Second, 500*time.Millisecond).Should(ContainSubstring("/login"))
 
-				// Verify average health is ~2.0 (67% if displayed as percentage)
-				// Expected: (3+2+1)/3 = 2.0 = 67%
-				pageContent, _ := page.Content()
-				GinkgoWriter.Printf("Page content includes '67' or '2.0': %v\n",
-					(len(pageContent) > 0))
+				var individualCount, workshopSessions, workshopAnswers int
+				var workshopAverage float64
+				err = db.QueryRow(`SELECT COUNT(*) FROM health_check_sessions WHERE team_id = $1 AND survey_type = 'individual' AND completed = true`, testTeamID).Scan(&individualCount)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(individualCount).To(Equal(3))
+				err = db.QueryRow(`SELECT COUNT(*) FROM health_check_sessions WHERE team_id = $1 AND survey_type = 'post_workshop' AND completed = true`, testTeamID).Scan(&workshopSessions)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(workshopSessions).To(Equal(1))
+				err = db.QueryRow(`
+					SELECT COUNT(r.score), COALESCE(AVG(r.score), 0)
+					FROM health_check_sessions s
+					JOIN health_check_responses r ON r.session_id = s.id
+					WHERE s.team_id = $1 AND s.survey_type = 'post_workshop' AND s.completed = true
+				`, testTeamID).Scan(&workshopAnswers, &workshopAverage)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(workshopAnswers).To(Equal(11))
+				Expect(workshopAverage).To(BeNumerically("~", 2.0, 0.001))
+				var storedWorkshopPeriod string
+				err = db.QueryRow(`
+					SELECT assessment_period FROM health_check_sessions
+					WHERE team_id = $1 AND survey_type = 'post_workshop' AND completed = true
+				`, testTeamID).Scan(&storedWorkshopPeriod)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(storedWorkshopPeriod).To(Equal(workshopPeriod))
 
-				GinkgoWriter.Println("===========================================")
-				GinkgoWriter.Println("AGGREGATION TEST PASSED!")
-				GinkgoWriter.Printf("  Team: Aggregation Test Team\n")
-				GinkgoWriter.Printf("  Members: 3\n")
-				GinkgoWriter.Printf("  Expected Avg: 2.0 (67%%)\n")
-				GinkgoWriter.Println("===========================================")
+				By("Manager verifying the post-workshop aggregate for the submitted half-year")
+				loginManager()
+				selectManagerPeriod()
+				Eventually(func() (string, error) {
+					return page.Locator("[data-testid='workshop-period-label']").TextContent()
+				}, 15*time.Second, 500*time.Millisecond).Should(ContainSubstring(workshopLabel))
+				Eventually(func() (string, error) {
+					return teamCard().Locator("[data-testid='submission-count']").TextContent()
+				}, 15*time.Second, 500*time.Millisecond).Should(ContainSubstring("1 submission"))
+				Eventually(func() (string, error) {
+					return teamCard().Locator("[data-testid='team-health-score']").TextContent()
+				}, 10*time.Second, 500*time.Millisecond).Should(ContainSubstring("2.0"))
 			})
 		})
 	})

@@ -3,6 +3,8 @@ package acceptance_test
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"os"
 	"time"
 
@@ -14,7 +16,7 @@ import (
 	"github.com/golang-migrate/migrate/v4"
 	migratePostgres "github.com/golang-migrate/migrate/v4/database/postgres"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 )
 
 var _ = Describe("HealthCheckRepository", func() {
@@ -133,10 +135,11 @@ var _ = Describe("HealthCheckRepository", func() {
 			It("should enforce score constraints (1-3)", func() {
 				// Given: A session with invalid score
 				session := &healthcheck.HealthCheckSession{
-					ID:     "test-session-002",
-					TeamID: "team1",
-					UserID: "user123",
-					Date:   time.Now().Format("2006-01-02"),
+					ID:               "test-session-002",
+					TeamID:           "team1",
+					UserID:           "user123",
+					Date:             time.Now().Format("2006-01-02"),
+					AssessmentPeriod: "2024 H1",
 					Responses: []healthcheck.HealthCheckResponse{
 						{
 							DimensionID: "mission",
@@ -150,17 +153,18 @@ var _ = Describe("HealthCheckRepository", func() {
 				// When: Attempting to save
 				err := repository.Save(ctx, session)
 
-				// Then: Should return an error
-				Expect(err).To(HaveOccurred())
+				// Then: The score range check rejects it, not the completed-session period check.
+				expectPostgresConstraint(err, "23514", "chk_responses_score_range")
 			})
 
 			It("should enforce trend constraints", func() {
 				// Given: A session with invalid trend
 				session := &healthcheck.HealthCheckSession{
-					ID:     "test-session-003",
-					TeamID: "team1",
-					UserID: "user123",
-					Date:   time.Now().Format("2006-01-02"),
+					ID:               "test-session-003",
+					TeamID:           "team1",
+					UserID:           "user123",
+					Date:             time.Now().Format("2006-01-02"),
+					AssessmentPeriod: "2024 H1",
 					Responses: []healthcheck.HealthCheckResponse{
 						{
 							DimensionID: "mission",
@@ -174,17 +178,18 @@ var _ = Describe("HealthCheckRepository", func() {
 				// When: Attempting to save
 				err := repository.Save(ctx, session)
 
-				// Then: Should return an error
-				Expect(err).To(HaveOccurred())
+				// Then: The trend value check rejects it, not the completed-session period check.
+				expectPostgresConstraint(err, "23514", "chk_responses_trend_values")
 			})
 
 			It("should prevent duplicate responses for same dimension", func() {
 				// Given: A session with duplicate dimension responses
 				session := &healthcheck.HealthCheckSession{
-					ID:     "test-session-004",
-					TeamID: "team1",
-					UserID: "user123",
-					Date:   time.Now().Format("2006-01-02"),
+					ID:               "test-session-004",
+					TeamID:           "team1",
+					UserID:           "user123",
+					Date:             time.Now().Format("2006-01-02"),
+					AssessmentPeriod: "2024 H1",
 					Responses: []healthcheck.HealthCheckResponse{
 						{
 							DimensionID: "mission",
@@ -203,8 +208,10 @@ var _ = Describe("HealthCheckRepository", func() {
 				// When: Attempting to save
 				err := repository.Save(ctx, session)
 
-				// Then: Should return an error
-				Expect(err).To(HaveOccurred())
+				// Then: The session/dimension uniqueness rule rejects it.
+				// Migration 000003 creates idx_responses_session_dimension and 000013 adds
+				// uq_responses_session_dimension on the same columns. Either identity is that rule.
+				expectPostgresConstraint(err, "23505", "idx_responses_session_dimension", "uq_responses_session_dimension")
 			})
 		})
 
@@ -225,22 +232,24 @@ var _ = Describe("HealthCheckRepository", func() {
 			It("should return all sessions for the team", func() {
 				// Given: Multiple sessions for a team
 				session1 := &healthcheck.HealthCheckSession{
-					ID:        "session-team1-001",
-					TeamID:    "team1",
-					UserID:    "user123",
-					Date:      "2024-01-15",
-					Completed: true,
+					ID:               "session-team1-001",
+					TeamID:           "team1",
+					UserID:           "user123",
+					Date:             "2024-01-15",
+					AssessmentPeriod: "2024 H1",
+					Completed:        true,
 					Responses: []healthcheck.HealthCheckResponse{
 						{DimensionID: "mission", Score: 3, Trend: "improving"},
 					},
 				}
 
 				session2 := &healthcheck.HealthCheckSession{
-					ID:        "session-team1-002",
-					TeamID:    "team1",
-					UserID:    "user456",
-					Date:      "2024-01-16",
-					Completed: true,
+					ID:               "session-team1-002",
+					TeamID:           "team1",
+					UserID:           "user456",
+					Date:             "2024-01-16",
+					AssessmentPeriod: "2024 H1",
+					Completed:        true,
 					Responses: []healthcheck.HealthCheckResponse{
 						{DimensionID: "value", Score: 2, Trend: "stable"},
 					},
@@ -257,8 +266,8 @@ var _ = Describe("HealthCheckRepository", func() {
 				Expect(sessions).To(HaveLen(2))
 
 				// And: Should be ordered by date descending (most recent first)
-				Expect(sessions[0].Date).To(Equal("2024-01-16"))
-				Expect(sessions[1].Date).To(Equal("2024-01-15"))
+				Expect(sessions[0].Date).To(Equal("2024-01-16T00:00:00Z"))
+				Expect(sessions[1].Date).To(Equal("2024-01-15T00:00:00Z"))
 			})
 		})
 
@@ -279,22 +288,24 @@ var _ = Describe("HealthCheckRepository", func() {
 			It("should return all sessions for the user", func() {
 				// Given: Multiple sessions from same user
 				session1 := &healthcheck.HealthCheckSession{
-					ID:        "session-user-001",
-					TeamID:    "team1",
-					UserID:    "user123",
-					Date:      "2024-01-10",
-					Completed: true,
+					ID:               "session-user-001",
+					TeamID:           "team1",
+					UserID:           "user123",
+					Date:             "2024-01-10",
+					AssessmentPeriod: "2024 H1",
+					Completed:        true,
 					Responses: []healthcheck.HealthCheckResponse{
 						{DimensionID: "mission", Score: 3, Trend: "improving"},
 					},
 				}
 
 				session2 := &healthcheck.HealthCheckSession{
-					ID:        "session-user-002",
-					TeamID:    "team2",
-					UserID:    "user123",
-					Date:      "2024-02-15",
-					Completed: true,
+					ID:               "session-user-002",
+					TeamID:           "team2",
+					UserID:           "user123",
+					Date:             "2024-07-15",
+					AssessmentPeriod: "2024 H2",
+					Completed:        true,
 					Responses: []healthcheck.HealthCheckResponse{
 						{DimensionID: "value", Score: 2, Trend: "stable"},
 					},
@@ -311,8 +322,8 @@ var _ = Describe("HealthCheckRepository", func() {
 				Expect(sessions).To(HaveLen(2))
 
 				// And: Should be ordered by date descending
-				Expect(sessions[0].Date).To(Equal("2024-02-15"))
-				Expect(sessions[1].Date).To(Equal("2024-01-10"))
+				Expect(sessions[0].Date).To(Equal("2024-07-15T00:00:00Z"))
+				Expect(sessions[1].Date).To(Equal("2024-01-10T00:00:00Z"))
 			})
 		})
 	})
@@ -363,13 +374,17 @@ var _ = Describe("HealthCheckRepository", func() {
 	Describe("Delete", func() {
 		Context("when deleting an existing session", func() {
 			It("should remove the session and all its responses (cascade)", func() {
-				// Given: An existing session with responses
+				// Given: An existing session with responses.
+				// The date is already "today"; the period is the half-year that date falls in.
+				today := time.Now()
+				half, year := healthcheck.HalfYearOf(today)
 				session := &healthcheck.HealthCheckSession{
-					ID:        "session-delete-001",
-					TeamID:    "team1",
-					UserID:    "user123",
-					Date:      time.Now().Format("2006-01-02"),
-					Completed: true,
+					ID:               "session-delete-001",
+					TeamID:           "team1",
+					UserID:           "user123",
+					Date:             today.Format("2006-01-02"),
+					AssessmentPeriod: fmt.Sprintf("%d H%d", year, half),
+					Completed:        true,
 					Responses: []healthcheck.HealthCheckResponse{
 						{DimensionID: "mission", Score: 3, Trend: "improving"},
 						{DimensionID: "value", Score: 2, Trend: "stable"},
@@ -398,6 +413,15 @@ var _ = Describe("HealthCheckRepository", func() {
 		})
 	})
 })
+
+// expectPostgresConstraint unwraps repository.Save's fmt.Errorf wrapping and requires
+// the PostgreSQL constraint that identifies the rule under test.
+func expectPostgresConstraint(err error, code pq.ErrorCode, constraints ...string) {
+	var pqErr *pq.Error
+	Expect(errors.As(err, &pqErr)).To(BeTrue(), "expected a postgres error, got %v", err)
+	Expect(pqErr.Code).To(Equal(code))
+	Expect(constraints).To(ContainElement(pqErr.Constraint))
+}
 
 // Helper function to find a response by dimension ID
 func findResponse(responses []healthcheck.HealthCheckResponse, dimensionID string) *healthcheck.HealthCheckResponse {

@@ -353,7 +353,8 @@
     "userId": "alice",
     "userName": "Alice Cooper",
     "date": "2026-09-08T10:21:33Z",
-    "surveyType": "individual"
+    "surveyType": "individual",
+    "assessmentPeriod": "2026 H2"
   },
   "IndividualDimensionResp": {
     "dimensionId": "mission",

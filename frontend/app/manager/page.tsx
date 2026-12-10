@@ -9,8 +9,23 @@ import { API_BASE_URL } from '@/lib/api/client';
 import { getAssessmentPeriods } from '@/lib/api/health-checks';
 import { formatScore } from '@/lib/format';
 import { formatPeriodLabel, describePeriodOptions } from '@/lib/assessment-period';
-import { LogOut, Users, ChevronDown, AlertCircle, Activity, LineChart as LineChartIcon, CheckCircle, Clock, ClipboardList, TrendingUp, TrendingDown, Minus, LayoutGrid, Download, ListTodo } from 'lucide-react';
-import { RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+import { currentHalfYear, dashboardPeriodOptions } from '@/lib/dashboard/team-lead-metrics';
+import {
+  completedSubmissionCount,
+  contributingHealthAverage,
+  dimensionTrendSeries,
+  healthPercentage,
+  ManagerSummaryTeam,
+  orderedPostWorkshopResults,
+  recentActivity,
+  TrendPeriodScores,
+} from '@/lib/dashboard/manager-summary';
+import { buildManagerWorkbook, ManagerActionExport } from '@/lib/dashboard/manager-export';
+import DimensionTrendCards from '@/components/dashboard/DimensionTrendCards';
+import CompletedPodsPanel, { CompletedPodGroup } from '@/components/dashboard/CompletedPodsPanel';
+import ManagerPeriodBars from '@/components/dashboard/ManagerPeriodBars';
+import { LogOut, Users, ChevronDown, AlertCircle, Activity, LineChart as LineChartIcon, CheckCircle, Clock, ClipboardList, Download, LayoutGrid, ListTodo } from 'lucide-react';
+import { RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import OnboardingModal from '@/components/OnboardingModal';
 import BrandMark from '@/components/BrandMark';
 import ManagerActionSummary from '@/components/ManagerActionSummary';
@@ -34,6 +49,8 @@ interface TeamHealthSummary {
   submissionCount: number;
   dimensions: DimensionSummary[];
   postWorkshopStatus?: string;
+  hasScore?: boolean;
+  submittedAt?: string;
 }
 
 interface ManagerDashboardResponse {
@@ -46,13 +63,6 @@ interface ManagerDashboardResponse {
 interface RadarData {
   dimension: string;
   averageScore: number;
-}
-
-interface TrendData {
-  period: string;
-  /** User-facing H1/H2 label for `period`; never a quarter label. */
-  label: string;
-  [key: string]: string | number;
 }
 
 interface Subordinate {
@@ -131,9 +141,21 @@ export default function ManagerPage() {
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [dashboardData, setDashboardData] = useState<ManagerDashboardResponse | null>(null);
+  const [workshopData, setWorkshopData] = useState<ManagerDashboardResponse | null>(null);
+  const [workshopLoading, setWorkshopLoading] = useState(true);
+  const [workshopError, setWorkshopError] = useState<string | null>(null);
+  const workshopRequest = useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedPeriod, setSelectedPeriod] = useState<string>('');
+  const [summaryPeriod, setSummaryPeriod] = useState(() => currentHalfYear());
+  const [summaryTeams, setSummaryTeams] = useState<ManagerSummaryTeam[] | null>(null);
+  const [summaryTotalTeams, setSummaryTotalTeams] = useState(0);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const summaryRequest = useRef(0);
+  const trendsRequest = useRef(0);
   const [assessmentPeriodOptions, setAssessmentPeriodOptions] = useState<string[]>([]);
   const [expandedTeam, setExpandedTeam] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabView>('teams');
@@ -168,13 +190,17 @@ export default function ManagerPage() {
 
   // Radar and Trends data states
   const [radarData, setRadarData] = useState<RadarData[]>([]);
-  const [trendsData, setTrendsData] = useState<TrendData[]>([]);
+  const [completedPeriods, setCompletedPeriods] = useState<CompletedPodGroup[]>([]);
+  const [radarDuplicates, setRadarDuplicates] = useState<{ teamId: string; teamName: string; period: string; sessionCount: number }[]>([]);
+  const [radarError, setRadarError] = useState<string | null>(null);
+  const radarRequest = useRef(0);
+  const [trendPeriods, setTrendPeriods] = useState<TrendPeriodScores[]>([]);
   const [radarLoading, setRadarLoading] = useState(false);
   const [trendsLoading, setTrendsLoading] = useState(false);
   const [brandingName, setBrandingName] = useState<string>('');
   const [brandingLogo, setBrandingLogo] = useState<string | null>(null);
   const [trendsView, setTrendsView] = useState<'overview' | 'dimensions'>('dimensions');
-  const [selectedTrendTeam, setSelectedTrendTeam] = useState<string>(''); // '' = all teams averaged
+  const [selectedTrendTeam, setSelectedTrendTeam] = useState<string>(''); // '' = no team selected
   const [showOnboarding, setShowOnboarding] = useState(false);
   const {
     summary: actionSummary,
@@ -262,6 +288,63 @@ export default function ManagerPage() {
     }
   };
 
+  const mapSummaryTeam = (team: TeamHealthSummary): ManagerSummaryTeam => ({
+    teamId: team.teamId,
+    teamName: team.teamName,
+    submissionCount: team.submissionCount,
+    overallHealth: team.hasScore ? team.overallHealth : null,
+    hasScore: Boolean(team.hasScore),
+    submittedAt: team.submittedAt ?? null,
+    dimensions: team.dimensions || [],
+  });
+
+  const fetchWorkshopData = async (managerId: string, assessmentPeriod: string) => {
+    const requestId = ++workshopRequest.current;
+    setWorkshopLoading(true);
+    setWorkshopError(null);
+    try {
+      const response = await authenticatedFetch(
+        `/api/v1/managers/${managerId}/teams/health?assessmentPeriod=${encodeURIComponent(assessmentPeriod)}&surveyScope=post_workshop`,
+      );
+      if (requestId !== workshopRequest.current) return;
+      if (!response.ok) throw new Error(`Failed to fetch post-workshop results: ${response.status}`);
+      const data: ManagerDashboardResponse = await response.json();
+      if (!data || !Array.isArray(data.teams)) throw new Error('Post-workshop response is incomplete');
+      setWorkshopData(data);
+    } catch (err) {
+      if (requestId !== workshopRequest.current) return;
+      console.error('Error fetching post-workshop results:', err);
+      setWorkshopError('Unable to load post-workshop results. Please refresh the page.');
+      setWorkshopData(null);
+    } finally {
+      if (requestId === workshopRequest.current) setWorkshopLoading(false);
+    }
+  };
+
+  const fetchSummary = async (managerId: string, period: string) => {
+    const requestId = ++summaryRequest.current;
+    setSummaryLoading(true);
+    setSummaryError(null);
+    try {
+      const response = await authenticatedFetch(
+        `/api/v1/managers/${managerId}/teams/health?assessmentPeriod=${encodeURIComponent(period)}&surveyScope=post_workshop`,
+      );
+      if (requestId !== summaryRequest.current) return;
+      if (!response.ok) throw new Error(`Failed to fetch summary: ${response.status}`);
+      const data: ManagerDashboardResponse = await response.json();
+      if (!data || !Array.isArray(data.teams)) throw new Error('Summary response is incomplete');
+      setSummaryTeams(data.teams.map(mapSummaryTeam));
+      setSummaryTotalTeams(typeof data.totalTeams === 'number' ? data.totalTeams : data.teams.length);
+    } catch (err) {
+      if (requestId !== summaryRequest.current) return;
+      console.error('Error fetching summary:', err);
+      setSummaryError('Unable to load summary data. Please refresh the page.');
+      setSummaryTeams(null);
+    } finally {
+      if (requestId === summaryRequest.current) setSummaryLoading(false);
+    }
+  };
+
   const fetchSubordinates = async (managerId: string) => {
     try {
       const response = await authenticatedFetch(`/api/v1/managers/${managerId}/subordinates`);
@@ -275,85 +358,115 @@ export default function ManagerPage() {
   };
 
   const fetchRadarData = async (managerId: string, assessmentPeriod: string) => {
+    const requestId = ++radarRequest.current;
     setRadarLoading(true);
+    setRadarError(null);
     try {
-      const url = assessmentPeriod
-        ? `/api/v1/managers/${managerId}/dashboard/radar?assessmentPeriod=${encodeURIComponent(assessmentPeriod)}`
-        : `/api/v1/managers/${managerId}/dashboard/radar`;
-
-      const response = await authenticatedFetch(url);
-      if (response.ok) {
-        const data = await response.json();
-        // Transform backend format to frontend format
-        // Backend: { dimensions: [{ dimensionId, avgScore, responseCount }] }
-        // Frontend: [{ dimension, averageScore }]
-        if (data.dimensions && Array.isArray(data.dimensions)) {
-          const transformed = data.dimensions.map((d: DimensionSummary) => {
-            const dimInfo = HEALTH_DIMENSIONS.find(hd => hd.id === d.dimensionId);
-            return {
-              dimension: dimInfo?.name || d.dimensionId,
-              averageScore: d.avgScore,
-            };
-          });
-          setRadarData(transformed);
-        } else {
-          setRadarData([]);
-        }
+      const response = await authenticatedFetch(
+        `/api/v1/managers/${managerId}/dashboard/radar?assessmentPeriod=${encodeURIComponent(assessmentPeriod)}&surveyScope=post_workshop`,
+      );
+      if (requestId !== radarRequest.current) return;
+      if (!response.ok) throw new Error(`Failed to fetch radar: ${response.status}`);
+      const data = await response.json();
+      if (!data || !Array.isArray(data.dimensions) || !Array.isArray(data.completedPeriods)) {
+        throw new Error('Radar response is incomplete');
       }
+      setRadarData(data.dimensions.map((dimension: DimensionSummary) => {
+        const info = HEALTH_DIMENSIONS.find((item) => item.id === dimension.dimensionId);
+        return {
+          dimension: info?.name || dimension.dimensionId,
+          averageScore: dimension.avgScore,
+        };
+      }));
+      setCompletedPeriods(data.completedPeriods);
+      setRadarDuplicates(Array.isArray(data.duplicateWorkshops) ? data.duplicateWorkshops : []);
     } catch (error) {
+      if (requestId !== radarRequest.current) return;
       console.error('Error fetching radar data:', error);
+      setRadarError('Unable to load the post-workshop radar. Please refresh the page.');
       setRadarData([]);
+      setCompletedPeriods([]);
+      setRadarDuplicates([]);
     } finally {
-      setRadarLoading(false);
+      if (requestId === radarRequest.current) setRadarLoading(false);
     }
   };
 
-  const fetchTrendsData = async (managerId: string, teamId?: string) => {
+  const fetchTeamTrends = async (teamId: string) => {
+    const requestId = ++trendsRequest.current;
     setTrendsLoading(true);
+    setTrendPeriods([]);
     try {
-      // When a specific team is selected, use the team-level endpoint (same as Team Lead dashboard).
-      // Otherwise fall back to the manager-level aggregated endpoint.
-      const url = teamId
-        ? `${API_BASE_URL}/api/v1/teams/${teamId}/dashboard/trends`
-        : `${API_BASE_URL}/api/v1/managers/${managerId}/dashboard/trends`;
-
-      const response = await authenticatedFetch(url);
-      if (response.ok) {
-        const data = await response.json();
-        // Transform backend format to frontend format
-        // Backend: { periods: [...], dimensions: [{ dimensionId, scores: [...] }] }
-        // Frontend: [{ period, mission: 2.5, value: 3.0, ... }]
-        if (data.periods && Array.isArray(data.periods) && data.dimensions) {
-          const transformed = data.periods.map((period: string, idx: number) => {
-            const row: TrendData = { period, label: formatPeriodLabel(period) };
-            (data.dimensions || []).forEach((dim: { dimensionId: string; scores: number[] }) => {
-              row[dim.dimensionId] = dim.scores[idx] || 0;
-            });
-            return row;
-          });
-          setTrendsData(transformed);
-        } else {
-          setTrendsData([]);
-        }
+      const response = await authenticatedFetch(
+        `${API_BASE_URL}/api/v1/teams/${teamId}/dashboard/trends?surveyType=post_workshop`,
+      );
+      if (requestId !== trendsRequest.current) return;
+      if (!response.ok) throw new Error(`Failed to fetch trends: ${response.status}`);
+      const data = await response.json();
+      if (!data || !Array.isArray(data.periods) || !Array.isArray(data.dimensions)) {
+        throw new Error('Trend response is incomplete');
       }
-    } catch (error) {
-      console.error('Error fetching trends data:', error);
-      setTrendsData([]);
+      const periods: TrendPeriodScores[] = data.periods.map((period: string, index: number) => {
+        const scores: Record<string, number | null> = {};
+        for (const dimension of data.dimensions) {
+          const value = dimension.scores?.[index];
+          scores[dimension.dimensionId] = typeof value === 'number' && value >= 1 ? value : null;
+        }
+        return { period, scores };
+      });
+      setTrendPeriods(periods);
+    } catch (err) {
+      if (requestId !== trendsRequest.current) return;
+      console.error('Error fetching trends data:', err);
+      setTrendPeriods([]);
     } finally {
-      setTrendsLoading(false);
+      if (requestId === trendsRequest.current) setTrendsLoading(false);
     }
   };
 
-  // Fetch radar/trends data when tab or team filter changes
+  useEffect(() => {
+    if (user) fetchSummary(user.id, summaryPeriod);
+  }, [user, summaryPeriod]);
+
+  // Post Workshop Survey Results follows the shared period selector, including All periods.
+  // A slower response for an earlier period cannot replace the later one.
+  useEffect(() => {
+    if (user) fetchWorkshopData(user.id, selectedPeriod);
+  }, [user, selectedPeriod]);
+
+  // Fetch radar/trends data when tab or team filter changes.
+  // Trends ignores the Summary period and the global period selector.
   useEffect(() => {
     if (user && activeTab === 'radar') {
       fetchRadarData(user.id, selectedPeriod);
-    } else if (user && activeTab === 'trends') {
-      fetchTrendsData(user.id, selectedTrendTeam || undefined);
     }
-  }, [user, activeTab, selectedPeriod, selectedTrendTeam]);
+  }, [user, activeTab, selectedPeriod]);
+
+  const dimensionTrends = useMemo(() => dimensionTrendSeries(trendPeriods), [trendPeriods]);
+
+  useEffect(() => {
+    if (!dashboardData || !selectedTrendTeam) return;
+    if (!dashboardData.teams.some((team) => team.teamId === selectedTrendTeam)) {
+      setSelectedTrendTeam('');
+      setTrendPeriods([]);
+    }
+  }, [dashboardData, selectedTrendTeam]);
+
+  useEffect(() => {
+    if (!user || activeTab !== 'trends') return;
+    if (!selectedTrendTeam) {
+      setTrendPeriods([]);
+      setTrendsLoading(false);
+      return;
+    }
+    if (dashboardData && !dashboardData.teams.some((team) => team.teamId === selectedTrendTeam)) {
+      return;
+    }
+    fetchTeamTrends(selectedTrendTeam);
+  }, [user, activeTab, selectedTrendTeam, dashboardData]);
 
   const handlePeriodChange = (period: string) => {
+    setWorkshopLoading(true);
     setSelectedPeriod(period);
     if (user) {
       fetchDashboardData(user.id, period);
@@ -380,90 +493,32 @@ export default function ManagerPage() {
     return formatScore(score);
   };
 
-  const getAvgBadgeStyle = (avg: number): { backgroundColor: string; color: string } =>
-    avg >= 2.5
-      ? { backgroundColor: '#D1FAE5', color: '#065F46' }
-      : avg >= 1.5
-      ? { backgroundColor: '#FEF3C7', color: '#92400E' }
-      : { backgroundColor: '#FEE2E2', color: '#991B1B' };
-
-  const getScoreBandLabel = (avg: number): string => {
-    if (avg >= 2.7) return 'Excellent';
-    if (avg >= 2.3) return 'Good';
-    if (avg >= 1.7) return 'Fair';
-    return 'Poor';
-  };
-
   const handleExportToExcel = async () => {
-    if (!dashboardData) return;
-    const periodLabel = selectedPeriod ? formatPeriodLabel(selectedPeriod) : 'All Periods';
-
-    // Sheet 1: Team summary
-    const teamRows = dashboardData.teams.map(t => ({
-      Team: t.teamName,
-      'Overall Health Score': parseFloat(t.overallHealth.toFixed(2)),
-      Band: getScoreBandLabel(t.overallHealth),
-      'Submission Count': t.submissionCount,
-    }));
-    const teamsSheet = XLSX.utils.json_to_sheet(teamRows);
-
-    // Sheet 2: Per-team dimension breakdown
-    const dimensionRows = dashboardData.teams.flatMap(t =>
-      t.dimensions.map(d => {
-        const dimInfo = HEALTH_DIMENSIONS.find(hd => hd.id === d.dimensionId);
-        return {
-          Team: t.teamName,
-          Dimension: dimInfo?.name || d.dimensionId,
-          'Average Score': parseFloat(d.avgScore.toFixed(2)),
-          Band: getScoreBandLabel(d.avgScore),
-          'Response Count': d.responseCount,
-        };
-      })
-    );
-    const dimensionsSheet = XLSX.utils.json_to_sheet(dimensionRows);
-
-    // Sheet 3: Action items across all teams
-    const { listActionItems } = await import('@/lib/api/action-items');
-    const allActionItems = await Promise.all(
-      dashboardData.teams.map(t =>
-        listActionItems(t.teamId).then(items => items.map(a => ({ ...a, teamName: t.teamName }))).catch(() => [])
-      )
-    );
-    const actionRows = allActionItems.flat().map(a => ({
-      Team: a.teamName,
-      Title: a.title,
-      Dimension: a.dimensionName || '',
-      Status: a.status === 'in_progress' ? 'In Progress' : a.status === 'done' ? 'Done' : 'Open',
-      'Assigned To': a.assigneeName || '',
-      'Due Date': a.dueDate ? new Date(a.dueDate).toLocaleDateString() : '',
-      Description: a.description || '',
-      'Created By': a.createdByName || '',
-      'Created At': new Date(a.createdAt).toLocaleDateString(),
-    }));
-    const actionsSheet = XLSX.utils.json_to_sheet(actionRows.length > 0 ? actionRows : [{ Title: 'No action items' }]);
-
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, teamsSheet, 'Team Summary');
-    XLSX.utils.book_append_sheet(wb, dimensionsSheet, 'Dimension Breakdown');
-    XLSX.utils.book_append_sheet(wb, actionsSheet, 'Action Items');
-
-    const fileName = `health-check-manager-${periodLabel.replace(/\s+/g, '-').toLowerCase()}.xlsx`;
-    XLSX.writeFile(wb, fileName);
+    if (!user) return;
+    const period = summaryPeriod;
+    const managerId = user.id;
+    setExportError(null);
+    try {
+      const response = await authenticatedFetch(
+        `/api/v1/managers/${managerId}/teams/health?assessmentPeriod=${encodeURIComponent(period)}&surveyScope=post_workshop`,
+      );
+      if (!response.ok) throw new Error(`Failed to load export data (${response.status})`);
+      const data: ManagerDashboardResponse = await response.json();
+      if (!data || !Array.isArray(data.teams)) throw new Error('Export response is incomplete');
+      const teams = data.teams.map(mapSummaryTeam);
+      const { listActionItems } = await import('@/lib/api/action-items');
+      const actionGroups = await Promise.all(teams.map(async (team) => {
+        const items = await listActionItems(team.teamId).catch(() => []);
+        return items.map((item): ManagerActionExport => ({ ...item, teamName: team.teamName }));
+      }));
+      const workbook = buildManagerWorkbook(teams, period, actionGroups.flat());
+      const periodLabel = formatPeriodLabel(period).replace(/\s+/g, '-').toLowerCase();
+      XLSX.writeFile(workbook, `health-check-manager-${periodLabel}.xlsx`);
+    } catch (err) {
+      console.error('Export failed:', err);
+      setExportError('Export failed before the workbook was created. Nothing was downloaded.');
+    }
   };
-
-  const dimSparklines = HEALTH_DIMENSIONS.map((dim) => {
-    const data = trendsData.map((t) => ({
-      period: t.period as string,
-      label: t.label as string,
-      value: (t[dim.id] as number) || 0,
-    }));
-    const validData = data.filter((p) => p.value > 0);
-    const latest = validData.length > 0 ? validData[validData.length - 1].value : 0;
-    const prev = validData.length > 1 ? validData[validData.length - 2].value : latest;
-    const direction: 'up' | 'down' | 'stable' =
-      latest > prev + 0.1 ? 'up' : latest < prev - 0.1 ? 'down' : 'stable';
-    return { dim, data, latest, direction };
-  }).filter((d) => d.data.some((p) => p.value > 0));
 
   if (!user) return null;
 
@@ -511,26 +566,11 @@ export default function ManagerPage() {
       </div>
 
       <div className="container mx-auto px-4 py-8">
-        {/* Assessment Period Filter + Score Band Legend + Export */}
-        <div className="mb-4 flex justify-between items-center">
+        {/* Export stays with the page title. The period selector lives in the score-band row. */}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-xl font-semibold text-gray-900">Team Health Overview</h2>
-          <div className="flex items-center gap-3">
-            <label htmlFor="period-filter" className="text-sm text-gray-600">
-              Assessment Period:
-            </label>
-            <select
-              id="period-filter"
-              data-testid="period-filter"
-              value={selectedPeriod}
-              onChange={(e) => handlePeriodChange(e.target.value)}
-              className="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent text-gray-900 bg-white"
-            >
-              <option value="">All Periods</option>
-              {assessmentPeriodOptions.map((period) => (
-                <option key={period} value={period}>{periodLabels[period] ?? formatPeriodLabel(period)}</option>
-              ))}
-            </select>
-            {dashboardData && dashboardData.teams.length > 0 && (
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            {activeTab === 'summary' && dashboardData && dashboardData.teams.length > 0 && (
               <button
                 data-testid="export-excel-btn"
                 onClick={handleExportToExcel}
@@ -540,16 +580,56 @@ export default function ManagerPage() {
                 Export to Excel
               </button>
             )}
+            {exportError && <p data-testid="export-error" className="text-sm text-red-700">{exportError}</p>}
           </div>
         </div>
 
-        {/* Score Band Legend */}
-        <div data-testid="score-band-legend" className="mb-6 flex flex-wrap items-center gap-3 p-3 bg-gray-50 rounded-lg border border-gray-200 text-xs font-medium">
-          <span className="text-gray-500 font-semibold">Score bands:</span>
-          <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800">2.7 – 3.0 Excellent</span>
-          <span className="px-2.5 py-1 rounded-full bg-green-100 text-green-800">2.3 – 2.6 Good</span>
-          <span className="px-2.5 py-1 rounded-full bg-yellow-100 text-yellow-800">1.7 – 2.2 Fair</span>
-          <span className="px-2.5 py-1 rounded-full bg-red-100 text-red-800">1.0 – 1.6 Poor</span>
+        {/* Score bands stay on every tab. The period selector shares that row and is omitted where the tab ignores it. */}
+        <div data-testid="score-band-legend" className="mb-6 flex w-full flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs font-medium">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <span className="text-gray-500 font-semibold">Score bands:</span>
+            <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800">2.7 – 3.0 Excellent</span>
+            <span className="px-2.5 py-1 rounded-full bg-green-100 text-green-800">2.3 – 2.6 Good</span>
+            <span className="px-2.5 py-1 rounded-full bg-yellow-100 text-yellow-800">1.7 – 2.2 Fair</span>
+            <span className="px-2.5 py-1 rounded-full bg-red-100 text-red-800">1.0 – 1.6 Poor</span>
+          </div>
+          {(activeTab === 'teams' || activeTab === 'radar' || activeTab === 'comparison') && (
+            <div className="ml-auto flex max-w-full flex-wrap items-center gap-2 text-sm">
+              <label htmlFor="period-filter" className="text-sm text-gray-600">
+                Assessment Period:
+              </label>
+              <select
+                id="period-filter"
+                data-testid="period-filter"
+                value={selectedPeriod}
+                onChange={(e) => handlePeriodChange(e.target.value)}
+                className="max-w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent text-gray-900 bg-white"
+              >
+                <option value="">All Periods</option>
+                {assessmentPeriodOptions.map((period) => (
+                  <option key={period} value={period}>{periodLabels[period] ?? formatPeriodLabel(period)}</option>
+                ))}
+              </select>
+            </div>
+          )}
+          {activeTab === 'summary' && (
+            <div className="ml-auto flex max-w-full flex-wrap items-center gap-2 text-sm">
+              <label htmlFor="summary-period-filter" className="text-sm text-gray-600">
+                Assessment Period:
+              </label>
+              <select
+                id="summary-period-filter"
+                data-testid="summary-period-filter"
+                value={summaryPeriod}
+                onChange={(e) => setSummaryPeriod(e.target.value)}
+                className="max-w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent text-gray-900 bg-white"
+              >
+                {dashboardPeriodOptions(assessmentPeriodOptions).map((period) => (
+                  <option key={period} value={period}>{periodLabels[period] ?? formatPeriodLabel(period)}</option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         {/* Tab Navigation */}
@@ -563,7 +643,7 @@ export default function ManagerPage() {
                   : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
               }`}
             >
-              Team Cards
+              Post Workshop Survey Results
             </button>
             <button
               data-testid="radar-tab"
@@ -598,7 +678,7 @@ export default function ManagerPage() {
                   : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
               }`}
             >
-              Individual Survey Summary
+              Hierarchy View
             </button>
             <button
               data-testid="summary-tab"
@@ -672,35 +752,53 @@ export default function ManagerPage() {
         {/* Radar Tab */}
         {!loading && !error && activeTab === 'radar' && (
           <div className="bg-white rounded-xl shadow-sm border p-6">
-            <h3 className="text-xl font-semibold text-gray-900 mb-6">Aggregated Health Overview</h3>
+            <h3 className="text-xl font-semibold text-gray-900">Aggregated Health Overview</h3>
+            <p className="mt-1 mb-6 text-sm text-gray-500">Completed post-workshop surveys only</p>
             {radarLoading ? (
-              <div className="flex justify-center items-center py-12">
+              <div className="flex justify-center items-center py-12" data-testid="radar-loading">
                 <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
               </div>
-            ) : radarData.length > 0 ? (
-              <div data-testid="vp-radar-chart">
-                <ResponsiveContainer width="100%" height={500}>
-                  <RadarChart data={radarData}>
-                    <PolarGrid />
-                    <PolarAngleAxis dataKey="dimension" />
-                    <Radar
-                      name="Health Score"
-                      dataKey="averageScore"
-                      stroke="#6366f1"
-                      fill="#6366f1"
-                      fillOpacity={0.6}
-                    />
-                    <PolarRadiusAxis domain={[0, 3]} tick={{ fill: '#334155', fontSize: 12, fontWeight: 600 }} />
-                    <Tooltip
-                      formatter={(value: number, name: string) => [formatScore(Number(value)), name]}
-                      itemStyle={{ color: '#000000' }}
-                    />
-                    <Legend />
-                  </RadarChart>
-                </ResponsiveContainer>
+            ) : radarError ? (
+              <div data-testid="radar-error" className="flex items-center gap-2 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                {radarError}
               </div>
             ) : (
-              <p className="text-gray-500 text-center py-12">No health data available for radar chart</p>
+              <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
+                <div>
+                  {radarData.length > 0 ? (
+                    <div data-testid="vp-radar-chart" className="h-[420px] min-w-0">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <RadarChart data={radarData}>
+                          <PolarGrid />
+                          <PolarAngleAxis dataKey="dimension" tick={{ fontSize: 12 }} />
+                          <Radar
+                            name="Post-workshop dimension averages"
+                            dataKey="averageScore"
+                            stroke="#6366f1"
+                            fill="#6366f1"
+                            fillOpacity={0.6}
+                          />
+                          <PolarRadiusAxis domain={[0, 3]} tick={{ fill: '#334155', fontSize: 12, fontWeight: 600 }} />
+                          <Tooltip
+                            formatter={(value: number, name: string) => [formatScore(Number(value)), name]}
+                            itemStyle={{ color: '#000000' }}
+                          />
+                          <Legend />
+                        </RadarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  ) : (
+                    <p data-testid="radar-empty" className="text-gray-500 text-center py-12">No completed post-workshop scores for this period</p>
+                  )}
+                  {radarDuplicates.length > 0 && (
+                    <p data-testid="radar-duplicate-warning" className="mt-3 text-xs text-amber-700">
+                      {radarDuplicates.length} pod {radarDuplicates.length === 1 ? 'period has' : 'periods have'} more than one completed post-workshop session. Each pod is still counted once.
+                    </p>
+                  )}
+                </div>
+                <CompletedPodsPanel groups={completedPeriods} />
+              </div>
             )}
           </div>
         )}
@@ -711,18 +809,23 @@ export default function ManagerPage() {
             <div className="flex justify-between items-center mb-6">
               <div>
                 <h3 className="text-xl font-semibold text-gray-900">Health Trends Over Time</h3>
-                {trendsView === 'dimensions' && trendsData.length > 0 && (
+                {trendsView === 'dimensions' && selectedTrendTeam !== '' && dimensionTrends.length > 0 && (
                   <p className="text-xs text-gray-400 mt-0.5">
                     One card per dimension — score vs. time
-                    {selectedTrendTeam === ''
-                      ? ' · averaged across all teams'
-                      : ''}
+                  </p>
+                )}
+                {trendsView === 'overview' && (
+                  <p className="text-xs text-gray-400 mt-0.5">
+                    Completed post-workshop scores for the selected team, latest four evaluated periods
                   </p>
                 )}
               </div>
-              {trendsData.length > 0 && !trendsLoading && (
+              {selectedTrendTeam !== '' && !trendsLoading && (
                 <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-lg">
                   <button
+                    type="button"
+                    data-testid="trends-dimensions-btn"
+                    aria-pressed={trendsView === 'dimensions'}
                     onClick={() => setTrendsView('dimensions')}
                     className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
                       trendsView === 'dimensions'
@@ -734,6 +837,9 @@ export default function ManagerPage() {
                     By Dimension
                   </button>
                   <button
+                    type="button"
+                    data-testid="trends-overview-btn"
+                    aria-pressed={trendsView === 'overview'}
                     onClick={() => setTrendsView('overview')}
                     className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
                       trendsView === 'overview'
@@ -748,21 +854,11 @@ export default function ManagerPage() {
               )}
             </div>
 
-            {/* Team filter pills */}
+            {/* Team filter pills. Trends is one authorized team; there is no all-teams aggregate. */}
             {dashboardData && dashboardData.teams.length > 0 && (
               <div className="mb-5">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-xs font-medium text-gray-500 mr-1">Filter by team:</span>
-                  <button
-                    onClick={() => setSelectedTrendTeam('')}
-                    className={`px-3 py-1 rounded-full text-xs font-medium transition-colors border ${
-                      selectedTrendTeam === ''
-                        ? 'bg-indigo-600 text-white border-indigo-600'
-                        : 'bg-white text-gray-600 border-gray-300 hover:border-indigo-400 hover:text-indigo-600'
-                    }`}
-                  >
-                    All Teams
-                  </button>
                   {dashboardData.teams.map((team) => (
                     <button
                       key={team.teamId}
@@ -786,149 +882,42 @@ export default function ManagerPage() {
               </div>
             )}
 
-            {trendsLoading ? (
+            {dashboardData && dashboardData.teams.length === 0 ? (
+              <p className="text-gray-500 text-center py-12">No teams are available for trends</p>
+            ) : selectedTrendTeam === '' || !dashboardData?.teams.some((team) => team.teamId === selectedTrendTeam) ? (
+              <p className="text-gray-500 text-center py-12">Select a team to see its post-workshop periods</p>
+            ) : trendsLoading ? (
               <div className="flex justify-center items-center py-12">
                 <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
               </div>
-            ) : trendsData.length > 0 ? (
-              <>
-                {trendsView === 'dimensions' ? (
-                  /* Small multiples — one sparkline card per dimension */
-                  <div data-testid="vp-trends-chart" className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-                    {dimSparklines.map(({ dim, data, latest, direction }) => {
-                      const lineColor =
-                        latest >= 2.5 ? '#10B981' : latest >= 1.5 ? '#F59E0B' : '#EF4444';
-                      return (
-                        <div
-                          key={dim.id}
-                          className="border rounded-xl p-3 flex flex-col gap-1.5 hover:shadow-md transition-shadow"
-                        >
-                          {/* Dimension name + score badge */}
-                          <div className="flex items-start justify-between gap-2">
-                            <h4 className="text-xs font-semibold text-gray-700 leading-tight">
-                              {dim.name}
-                            </h4>
-                            <span
-                              className="inline-block px-1.5 py-0.5 rounded-full text-xs font-bold flex-shrink-0"
-                              style={getAvgBadgeStyle(latest)}
-                            >
-                              {latest > 0 ? latest.toFixed(1) : '—'}
-                            </span>
-                          </div>
-
-                          {/* Trend direction */}
-                          <div className="flex items-center gap-1 text-xs">
-                            {direction === 'up' && (
-                              <TrendingUp className="w-3.5 h-3.5 text-green-500 flex-shrink-0" />
-                            )}
-                            {direction === 'down' && (
-                              <TrendingDown className="w-3.5 h-3.5 text-red-500 flex-shrink-0" />
-                            )}
-                            {direction === 'stable' && (
-                              <Minus className="w-3.5 h-3.5 text-gray-400 flex-shrink-0" />
-                            )}
-                            <span
-                              className={
-                                direction === 'up'
-                                  ? 'text-green-600'
-                                  : direction === 'down'
-                                  ? 'text-red-600'
-                                  : 'text-gray-400'
-                              }
-                            >
-                              {direction === 'up'
-                                ? 'Improving'
-                                : direction === 'down'
-                                ? 'Declining'
-                                : 'Stable'}
-                            </span>
-                          </div>
-
-                          {/* Sparkline */}
-                          {data.length > 1 ? (
-                            <ResponsiveContainer width="100%" height={52}>
-                              <LineChart
-                                data={data}
-                                margin={{ top: 4, right: 4, left: 4, bottom: 4 }}
-                              >
-                                <XAxis dataKey="label" hide />
-                                <YAxis domain={[1, 3]} hide />
-                                <Line
-                                  type="monotone"
-                                  dataKey="value"
-                                  stroke={lineColor}
-                                  strokeWidth={2}
-                                  dot={{ r: 2, fill: lineColor }}
-                                  activeDot={{ r: 3 }}
-                                />
-                                <Tooltip
-                                  contentStyle={{
-                                    fontSize: '11px',
-                                    padding: '6px 10px',
-                                    borderRadius: '6px',
-                                    backgroundColor: '#1f2937',
-                                    border: '1px solid #374151',
-                                    color: '#f9fafb',
-                                  }}
-                                  labelStyle={{ color: '#e5e7eb', fontWeight: 600, marginBottom: '2px' }}
-                                  itemStyle={{ color: '#d1fae5' }}
-                                  cursor={{ stroke: '#6366f1', strokeWidth: 1, strokeDasharray: '3 3' }}
-                                  formatter={(v: number) => [v.toFixed(2), 'Score']}
-                                  labelFormatter={(period) => period}
-                                />
-                              </LineChart>
-                            </ResponsiveContainer>
-                          ) : (
-                            <div className="h-[52px] flex items-center justify-center text-xs text-gray-300">
-                              Single period
-                            </div>
-                          )}
-
-                          {/* Latest period label */}
-                          {data.length > 0 && (
-                            <p className="text-xs text-gray-400 truncate text-right">
-                              {data[data.length - 1].label}
-                            </p>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  /* Overview — original 11-line chart */
-                  <div data-testid="vp-trends-chart">
-                    <ResponsiveContainer width="100%" height={500}>
-                      <LineChart data={trendsData}>
-                        <CartesianGrid strokeDasharray="3 3" />
-                        <XAxis dataKey="label" />
-                        <YAxis domain={[0, 3]} />
-                        <Tooltip />
-                        <Legend />
-                        {HEALTH_DIMENSIONS.map((dim, idx) => (
-                          <Line
-                            key={dim.id}
-                            type="monotone"
-                            dataKey={dim.id}
-                            name={dim.name}
-                            stroke={`hsl(${idx * 32}, 70%, 50%)`}
-                            strokeWidth={2}
-                          />
-                        ))}
-                      </LineChart>
-                    </ResponsiveContainer>
-                  </div>
-                )}
-              </>
             ) : (
-              <p className="text-gray-500 text-center py-12">No trend data available</p>
+              <div data-testid="vp-trends-chart">
+                {trendsView === 'overview' ? (
+                  <ManagerPeriodBars key={selectedTrendTeam} periods={trendPeriods} />
+                ) : (
+                  <DimensionTrendCards key={selectedTrendTeam} cards={dimensionTrends} />
+                )}
+              </div>
             )}
           </div>
         )}
 
-        {/* Team Cards Tab */}
-        {!loading && !error && dashboardData && dashboardData.teams.length > 0 && activeTab === 'teams' && (
+        {/* Post Workshop Survey Results Tab */}
+        {!loading && !error && activeTab === 'teams' && workshopLoading && (
+          <div className="bg-white rounded-xl shadow-sm border p-12 text-center" data-testid="workshop-loading">
+            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto mb-4"></div>
+            <p className="text-gray-600">Loading post-workshop results...</p>
+          </div>
+        )}
+        {!loading && !error && activeTab === 'teams' && !workshopLoading && workshopError && (
+          <div className="bg-red-50 border border-red-300 rounded-xl p-6 flex items-center gap-4" data-testid="workshop-error">
+            <AlertCircle className="w-8 h-8 text-red-600" />
+            <p className="text-red-700">{workshopError}</p>
+          </div>
+        )}
+        {!loading && !error && workshopData && workshopData.teams.length > 0 && activeTab === 'teams' && !workshopLoading && !workshopError && (
           <div className="space-y-4">
-            {dashboardData.teams.map((team) => (
+            {orderedPostWorkshopResults(workshopData.teams).map((team) => (
               <div
                 key={team.teamId}
                 data-testid="team-health-card"
@@ -971,17 +960,25 @@ export default function ManagerPage() {
 
                   <div className="text-right">
                     <div className="text-sm text-gray-600 mb-1">Overall Health</div>
-                    <div
-                      data-testid="team-health-score"
-                      className={`text-3xl font-bold px-4 py-2 rounded-lg border-2 ${getHealthColor(
-                        team.overallHealth
-                      )}`}
-                    >
-                      {formatHealthScore(team.overallHealth)}
-                    </div>
-                    <div className="text-xs text-gray-500 mt-1">
-                      {((team.overallHealth / 3) * 100).toFixed(0)}% health
-                    </div>
+                    {team.hasScore ? (
+                      <>
+                        <div
+                          data-testid="team-health-score"
+                          className={`text-3xl font-bold px-4 py-2 rounded-lg border-2 ${getHealthColor(
+                            team.overallHealth
+                          )}`}
+                        >
+                          {formatHealthScore(team.overallHealth)}
+                        </div>
+                        <div className="text-xs text-gray-500 mt-1">
+                          {((team.overallHealth / 3) * 100).toFixed(0)}% health
+                        </div>
+                      </>
+                    ) : (
+                      <div data-testid="team-health-score" className="text-3xl font-bold text-gray-400">
+                        N/A
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1048,42 +1045,42 @@ export default function ManagerPage() {
         )}
 
         {/* Summary Stats (only show on team cards tab) */}
-        {!loading && !error && dashboardData && dashboardData.teams.length > 0 && activeTab === 'teams' && (
-          <div className="mt-8 bg-indigo-50 border border-indigo-200 rounded-xl p-6">
+        {!loading && !error && workshopData && workshopData.teams.length > 0 && activeTab === 'teams' && !workshopLoading && !workshopError && (
+          <div className="mt-8 bg-indigo-50 border border-indigo-200 rounded-xl p-6" data-testid="workshop-summary">
             <h3 className="font-semibold text-indigo-900 mb-3">Summary</h3>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
-              <div>
-                <span className="text-indigo-700 font-medium">Total Teams:</span>{' '}
-                <span className="text-indigo-900 font-bold">{dashboardData.totalTeams}</span>
-              </div>
-              <div>
-                <span className="text-indigo-700 font-medium">Total Submissions:</span>{' '}
-                <span className="text-indigo-900 font-bold">
-                  {dashboardData.teams.reduce((sum, t) => sum + t.submissionCount, 0)}
-                </span>
-              </div>
-              <div>
-                <span className="text-indigo-700 font-medium">Average Health:</span>{' '}
-                <span className="text-indigo-900 font-bold">
-                  {dashboardData.teams.length > 0
-                    ? formatHealthScore(
-                        dashboardData.teams.reduce((sum, t) => sum + t.overallHealth, 0) /
-                          dashboardData.teams.length
-                      )
-                    : 'N/A'}
-                </span>
-              </div>
+            {(() => {
+              const teams = workshopData.teams.map(mapSummaryTeam);
+              const average = contributingHealthAverage(teams);
+              const submissions = completedSubmissionCount(teams);
+              return (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
+                  <div>
+                    <span className="text-indigo-700 font-medium">Total Teams:</span>{' '}
+                    <span data-testid="workshop-total-teams" className="text-indigo-900 font-bold">{workshopData.totalTeams}</span>
+                  </div>
+                  <div>
+                    <span className="text-indigo-700 font-medium">Total Submissions:</span>{' '}
+                    <span data-testid="workshop-total-submissions" className="text-indigo-900 font-bold">{submissions}</span>
+                  </div>
+                  <div>
+                    <span className="text-indigo-700 font-medium">Average Health:</span>{' '}
+                    <span data-testid="workshop-average-health" className="text-indigo-900 font-bold">
+                      {average == null ? 'N/A' : formatHealthScore(average)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
+            <div className="mt-3 pt-3 border-t border-indigo-200">
+              <span className="text-indigo-700 font-medium">Filtered by:</span>{' '}
+              <span data-testid="workshop-period-label" className="text-indigo-900 font-bold">
+                {workshopData.assessmentPeriod ? formatPeriodLabel(workshopData.assessmentPeriod) : 'All periods'}
+              </span>
             </div>
-            {dashboardData.assessmentPeriod && (
-              <div className="mt-3 pt-3 border-t border-indigo-200">
-                <span className="text-indigo-700 font-medium">Filtered by:</span>{' '}
-                <span className="text-indigo-900 font-bold">{formatPeriodLabel(dashboardData.assessmentPeriod)}</span>
-              </div>
-            )}
           </div>
         )}
 
-        {/* Individual Survey Summary Tab */}
+        {/* Hierarchy View */}
         {!loading && !error && activeTab === 'hierarchy' && (
           <div data-testid="hierarchy-tree" className="bg-white rounded-xl shadow-sm border p-6">
             <h3 className="text-xl font-semibold text-gray-900 mb-6">Organization Hierarchy</h3>
@@ -1109,84 +1106,84 @@ export default function ManagerPage() {
         )}
 
         {/* Summary View Tab */}
-        {!loading && !error && activeTab === 'summary' && dashboardData && (
+        {!loading && !error && activeTab === 'summary' && (
           <div className="space-y-6">
-            {/* Overall Health Score */}
-            <div className="bg-white rounded-xl shadow-sm border p-6">
-              <h3 className="text-xl font-semibold text-gray-900 mb-4">Overall Health Metrics</h3>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                <div data-testid="overall-health-score" className="text-center p-6 bg-gradient-to-br from-indigo-50 to-indigo-100 rounded-lg">
-                  <div className="text-sm text-indigo-700 font-medium mb-2">Overall Health Score</div>
-                  <div className={`text-5xl font-bold mb-2 ${
-                    dashboardData.teams.length > 0
-                      ? getHealthColor(dashboardData.teams.reduce((sum, t) => sum + t.overallHealth, 0) / dashboardData.teams.length).replace('bg-', 'text-').replace('-100', '-600')
-                      : 'text-gray-400'
-                  }`}>
-                    {dashboardData.teams.length > 0
-                      ? formatHealthScore(
-                          dashboardData.teams.reduce((sum, t) => sum + t.overallHealth, 0) /
-                            dashboardData.teams.length
-                        )
-                      : 'N/A'}
-                  </div>
-                  <div className="text-sm text-indigo-600">
-                    {dashboardData.teams.length > 0
-                      ? `${((dashboardData.teams.reduce((sum, t) => sum + t.overallHealth, 0) / dashboardData.teams.length / 3) * 100).toFixed(0)}% health`
-                      : 'No data'}
-                  </div>
-                </div>
-
-                <div data-testid="total-teams" className="text-center p-6 bg-gradient-to-br from-blue-50 to-blue-100 rounded-lg">
-                  <div className="text-sm text-blue-700 font-medium mb-2">Total Teams</div>
-                  <div className="text-5xl font-bold text-blue-600 mb-2">
-                    {dashboardData.totalTeams}
-                  </div>
-                  <div className="text-sm text-blue-600">Active teams</div>
-                </div>
-
-                <div className="text-center p-6 bg-gradient-to-br from-purple-50 to-purple-100 rounded-lg">
-                  <div className="text-sm text-purple-700 font-medium mb-2">Total Submissions</div>
-                  <div className="text-5xl font-bold text-purple-600 mb-2">
-                    {dashboardData.teams.reduce((sum, t) => sum + t.submissionCount, 0)}
-                  </div>
-                  <div className="text-sm text-purple-600">Health check responses</div>
-                </div>
+            {summaryLoading ? (
+              <div className="flex justify-center items-center py-12">
+                <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
               </div>
-            </div>
-
-            {/* Recent Activity */}
-            <div data-testid="recent-activity" className="bg-white rounded-xl shadow-sm border p-6">
-              <h3 className="text-xl font-semibold text-gray-900 mb-4">Recent Activity</h3>
-
-              {dashboardData.teams.length > 0 ? (
-                <div className="space-y-3">
-                  {dashboardData.teams
-                    .sort((a, b) => b.submissionCount - a.submissionCount)
-                    .slice(0, 5)
-                    .map((team) => (
-                      <div key={team.teamId} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg border">
-                        <div className="flex items-center gap-3">
-                          <Users className="w-5 h-5 text-gray-600" />
-                          <div>
-                            <div className="font-medium text-gray-900">{team.teamName}</div>
-                            <div className="text-sm text-gray-600">
-                              {team.submissionCount} submission{team.submissionCount !== 1 ? 's' : ''}
-                            </div>
+            ) : summaryError ? (
+              <div className="flex items-center gap-2 text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                {summaryError}
+              </div>
+            ) : summaryTeams && (
+              <>
+                <div className="bg-white rounded-xl shadow-sm border p-6">
+                  <h3 className="text-xl font-semibold text-gray-900 mb-4">Overall Health Metrics</h3>
+                  {(() => {
+                    const average = contributingHealthAverage(summaryTeams);
+                    const percentage = healthPercentage(average);
+                    const submissions = completedSubmissionCount(summaryTeams);
+                    return (
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                        <div data-testid="overall-health-score" className="text-center p-6 bg-gradient-to-br from-indigo-50 to-indigo-100 rounded-lg">
+                          <div className="text-sm text-indigo-700 font-medium mb-2">Overall Health Score</div>
+                          <div className={`text-5xl font-bold mb-2 ${average == null ? 'text-gray-400' : getHealthColor(average).replace('bg-', 'text-').replace('-100', '-600')}`}>
+                            {average == null ? 'N/A' : formatHealthScore(average)}
+                          </div>
+                          <div className="text-sm text-indigo-600">
+                            {percentage == null ? 'No post-workshop data for this period' : `${percentage.toFixed(0)}% health`}
                           </div>
                         </div>
-                        <div className={`px-4 py-2 rounded-lg font-bold ${getHealthColor(team.overallHealth)}`}>
-                          {formatHealthScore(team.overallHealth)}
+                        <div data-testid="total-teams" className="text-center p-6 bg-gradient-to-br from-blue-50 to-blue-100 rounded-lg">
+                          <div className="text-sm text-blue-700 font-medium mb-2">Total Teams</div>
+                          <div className="text-5xl font-bold text-blue-600 mb-2">{summaryTotalTeams}</div>
+                          <div className="text-sm text-blue-600">Active teams</div>
+                        </div>
+                        <div data-testid="total-submissions" className="text-center p-6 bg-gradient-to-br from-purple-50 to-purple-100 rounded-lg">
+                          <div className="text-sm text-purple-700 font-medium mb-2">Total Submissions</div>
+                          <div className="text-5xl font-bold text-purple-600 mb-2">{submissions}</div>
+                          <div className="text-sm text-purple-600">Completed post-workshop submissions</div>
                         </div>
                       </div>
-                    ))}
+                    );
+                  })()}
                 </div>
-              ) : (
-                <div className="text-center py-8 text-gray-500">
-                  <p>No recent activity to display</p>
+                <div data-testid="recent-activity" className="bg-white rounded-xl shadow-sm border p-6">
+                  <h3 className="text-xl font-semibold text-gray-900 mb-4">Recent Activity</h3>
+                  {recentActivity(summaryTeams).length > 0 ? (
+                    <div
+                      tabIndex={0}
+                      role="region"
+                      aria-label="Recent post-workshop activity"
+                      className="max-h-80 space-y-3 overflow-y-scroll overscroll-contain pr-1 [scrollbar-gutter:stable] [scrollbar-width:thin] [scrollbar-color:#64748b_#e2e8f0] [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-slate-200 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-500"
+                    >
+                      {recentActivity(summaryTeams).map((team) => (
+                        <div key={team.teamId} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg border">
+                          <div className="flex items-center gap-3">
+                            <Users className="w-5 h-5 text-gray-600" />
+                            <div>
+                              <div className="font-medium text-gray-900">{team.teamName}</div>
+                              <div className="text-sm text-gray-600">
+                                {team.submissionCount} post-workshop submission{team.submissionCount !== 1 ? 's' : ''}
+                              </div>
+                            </div>
+                          </div>
+                          <div className={`px-4 py-2 rounded-lg font-bold ${team.hasScore && team.overallHealth != null ? getHealthColor(team.overallHealth) : 'bg-gray-100 text-gray-500'}`}>
+                            {team.hasScore && team.overallHealth != null ? formatHealthScore(team.overallHealth) : 'N/A'}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-center py-8 text-gray-500">
+                      <p>No completed post-workshop evaluations for this period</p>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              </>
+            )}
           </div>
         )}
 

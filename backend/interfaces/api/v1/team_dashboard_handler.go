@@ -248,7 +248,7 @@ func (h *TeamDashboardHandler) GetResponseDistribution(c *gin.Context) {
 // Returns individual team member responses with comments
 //
 // @Summary Get individual team member responses
-// @Description Returns each completed survey session for the team with the submitting member's identity attached (not anonymized), newest first, including per-dimension score, trend, and comment. Results can be narrowed to one assessment period via a query parameter. Access requires membership on the team.
+// @Description Returns each completed survey session for the team with the submitting member's identity attached (not anonymized), newest first, including the stored assessment period, survey type, and per-dimension score, trend, and comment. Results can be narrowed to one assessment period via a query parameter. Access requires membership on the team.
 // @Tags Team Dashboard
 // @Produce json
 // @Param teamId path string true "Team ID"
@@ -284,6 +284,7 @@ func (h *TeamDashboardHandler) GetIndividualResponses(c *gin.Context) {
 				u.full_name as user_name,
 				hcs.date,
 				hcs.survey_type,
+				hcs.assessment_period,
 				json_agg(
 					json_build_object(
 						'dimensionId', hcr.dimension_id,
@@ -298,7 +299,7 @@ func (h *TeamDashboardHandler) GetIndividualResponses(c *gin.Context) {
 			WHERE hcs.team_id = $1
 				AND hcs.completed = true
 				AND ($2 = '' OR hcs.assessment_period = $2)
-			GROUP BY hcs.id, hcs.user_id, u.full_name, hcs.date, hcs.survey_type
+			GROUP BY hcs.id, hcs.user_id, u.full_name, hcs.date, hcs.survey_type, hcs.assessment_period
 		)
 		SELECT
 			session_id,
@@ -306,6 +307,7 @@ func (h *TeamDashboardHandler) GetIndividualResponses(c *gin.Context) {
 			user_name,
 			date,
 			survey_type,
+			assessment_period,
 			dimensions
 		FROM session_responses
 		ORDER BY date DESC
@@ -325,6 +327,7 @@ func (h *TeamDashboardHandler) GetIndividualResponses(c *gin.Context) {
 	for rows.Next() {
 		var resp dto.IndividualUserResponse
 		var dimensionsJSON []byte
+		var assessmentPeriodValue sql.NullString
 
 		err := rows.Scan(
 			&resp.SessionID,
@@ -332,6 +335,7 @@ func (h *TeamDashboardHandler) GetIndividualResponses(c *gin.Context) {
 			&resp.UserName,
 			&resp.Date,
 			&resp.SurveyType,
+			&assessmentPeriodValue,
 			&dimensionsJSON,
 		)
 		if err != nil {
@@ -341,6 +345,7 @@ func (h *TeamDashboardHandler) GetIndividualResponses(c *gin.Context) {
 			})
 			return
 		}
+		resp.AssessmentPeriod = assessmentPeriodValue.String
 
 		// Parse dimensions JSON
 		if len(dimensionsJSON) > 0 {
@@ -375,6 +380,7 @@ func (h *TeamDashboardHandler) GetIndividualResponses(c *gin.Context) {
 // @Tags Team Dashboard
 // @Produce json
 // @Param teamId path string true "Team ID"
+// @Param surveyType query string false "post_workshop returns only completed post-workshop periods"
 // @Success 200 {object} dto.TrendData
 // @Failure 400 {object} dto.ErrorResponse "Team ID is required"
 // @Failure 500 {object} dto.ErrorResponse "Failed to fetch trend data"
@@ -396,7 +402,22 @@ func (h *TeamDashboardHandler) GetTrends(c *gin.Context) {
 	telemetry.RecordTeamLeadDashboardView(ctx, teamID, "trends")
 	telemetry.RecordTrendReportView(ctx, teamID, "team_lead")
 
-	result, err := h.trendsService.GetTrendsForTeam(ctx, teamID)
+	var result *trends.TrendResult
+	var err error
+	switch c.Query("surveyType") {
+	case "", "individual":
+		// An empty value keeps the historical mixed series. The dashboard asks
+		// for post_workshop explicitly when it wants workshop scores only.
+		result, err = h.trendsService.GetTrendsForTeam(ctx, teamID)
+	case "post_workshop":
+		result, err = h.trendsService.GetPostWorkshopTrendsForTeam(ctx, teamID)
+	default:
+		c.JSON(http.StatusBadRequest, dto.ErrorResponse{
+			Error:   "Invalid surveyType",
+			Message: "surveyType must be 'individual' or 'post_workshop'",
+		})
+		return
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, dto.ErrorResponse{
 			Error:   "Failed to fetch trend data",

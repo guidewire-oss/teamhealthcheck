@@ -53,7 +53,7 @@ var _ = Describe("Database Migrations", func() {
 				Expect(err).NotTo(HaveOccurred())
 
 				migrationEngine, err = migrate.NewWithDatabaseInstance(
-					"file://../infrastructure/persistence/postgres/migrations",
+					"file://../../infrastructure/persistence/postgres/migrations",
 					"postgres",
 					driver,
 				)
@@ -106,7 +106,7 @@ var _ = Describe("Database Migrations", func() {
 				Expect(err).NotTo(HaveOccurred())
 
 				migrationEngine, err = migrate.NewWithDatabaseInstance(
-					"file://../infrastructure/persistence/postgres/migrations",
+					"file://../../infrastructure/persistence/postgres/migrations",
 					"postgres",
 					driver,
 				)
@@ -145,7 +145,7 @@ var _ = Describe("Database Migrations", func() {
 				Expect(err).NotTo(HaveOccurred())
 
 				migrationEngine, err = migrate.NewWithDatabaseInstance(
-					"file://../infrastructure/persistence/postgres/migrations",
+					"file://../../infrastructure/persistence/postgres/migrations",
 					"postgres",
 					driver,
 				)
@@ -184,7 +184,7 @@ var _ = Describe("Database Migrations", func() {
 				Expect(err).NotTo(HaveOccurred())
 
 				migrationEngine, err = migrate.NewWithDatabaseInstance(
-					"file://../infrastructure/persistence/postgres/migrations",
+					"file://../../infrastructure/persistence/postgres/migrations",
 					"postgres",
 					driver,
 				)
@@ -219,7 +219,7 @@ var _ = Describe("Database Migrations", func() {
 				Expect(err).NotTo(HaveOccurred())
 
 				migrationEngine, err = migrate.NewWithDatabaseInstance(
-					"file://../infrastructure/persistence/postgres/migrations",
+					"file://../../infrastructure/persistence/postgres/migrations",
 					"postgres",
 					driver,
 				)

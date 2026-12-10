@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/lib/pq"
 
@@ -357,6 +358,7 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 				TeamName:           teamName,
 				SubmissionCount:    submissionCount,
 				OverallHealth:      health,
+				HasScore:           overallHealth.Valid,
 				Dimensions:         []healthcheck.DimensionSummary{},
 				PostWorkshopStatus: postWorkshopStatus,
 			}
@@ -384,6 +386,120 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 		teams = append(teams, *teamsMap[id])
 	}
 
+	return teams, nil
+}
+
+// FindPostWorkshopTeamHealthByManager returns every supervised team. Submission
+// counts and scores come only from completed post-workshop sessions that have
+// an assessment period. A missing dimension is left out of AVG; it is not stored
+// as zero. SubmittedAt is the latest session updated_at, the completion time,
+// because Save does not change created_at when a draft is completed.
+func (r *HealthCheckRepository) FindPostWorkshopTeamHealthByManager(ctx context.Context, managerID string, assessmentPeriod string) ([]healthcheck.TeamHealthSummary, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		WITH post_workshop AS (
+			SELECT s.id, s.team_id, s.updated_at
+			FROM health_check_sessions s
+			INNER JOIN team_supervisors ts ON s.team_id = ts.team_id
+			WHERE ts.user_id = $1
+				AND s.survey_type = 'post_workshop'
+				AND s.completed = true
+				AND s.assessment_period IS NOT NULL
+				AND s.assessment_period <> ''
+				AND ($2 = '' OR s.assessment_period = $2)
+		),
+		team_overall AS (
+			SELECT
+				t.id AS team_id,
+				t.name AS team_name,
+				COUNT(DISTINCT pw.id) AS submission_count,
+				AVG(r.score) AS overall_health,
+				MAX(pw.updated_at) AS submitted_at
+			FROM teams t
+			INNER JOIN team_supervisors ts ON t.id = ts.team_id
+			LEFT JOIN post_workshop pw ON t.id = pw.team_id
+			LEFT JOIN health_check_responses r ON pw.id = r.session_id
+			WHERE ts.user_id = $1
+			GROUP BY t.id, t.name
+		),
+		team_dimensions AS (
+			SELECT
+				pw.team_id,
+				r.dimension_id,
+				AVG(r.score) AS avg_score,
+				COUNT(r.dimension_id) AS response_count
+			FROM post_workshop pw
+			INNER JOIN health_check_responses r ON pw.id = r.session_id
+			GROUP BY pw.team_id, r.dimension_id
+		)
+		SELECT
+			o.team_id,
+			o.team_name,
+			o.submission_count,
+			o.overall_health,
+			o.submitted_at,
+			d.dimension_id,
+			d.avg_score,
+			d.response_count
+		FROM team_overall o
+		LEFT JOIN team_dimensions d ON o.team_id = d.team_id
+		ORDER BY o.submitted_at DESC NULLS LAST, o.team_name, d.dimension_id
+	`, managerID, assessmentPeriod)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query post-workshop team health: %w", err)
+	}
+	defer rows.Close()
+
+	teamsMap := make(map[string]*healthcheck.TeamHealthSummary)
+	teamOrder := []string{}
+	for rows.Next() {
+		var teamID, teamName string
+		var submissionCount int
+		var overallHealth sql.NullFloat64
+		var submittedAt sql.NullTime
+		var dimensionID sql.NullString
+		var avgScore sql.NullFloat64
+		var responseCount sql.NullInt64
+		if err := rows.Scan(&teamID, &teamName, &submissionCount, &overallHealth, &submittedAt, &dimensionID, &avgScore, &responseCount); err != nil {
+			return nil, fmt.Errorf("failed to scan post-workshop team health: %w", err)
+		}
+		team, exists := teamsMap[teamID]
+		if !exists {
+			team = &healthcheck.TeamHealthSummary{
+				TeamID:          teamID,
+				TeamName:        teamName,
+				SubmissionCount: submissionCount,
+				Dimensions:      []healthcheck.DimensionSummary{},
+			}
+			if overallHealth.Valid {
+				team.OverallHealth = overallHealth.Float64
+				team.HasScore = true
+			}
+			if submittedAt.Valid {
+				team.SubmittedAt = submittedAt.Time.UTC().Format(time.RFC3339)
+			}
+			if submissionCount > 0 {
+				team.PostWorkshopStatus = "submitted"
+			} else {
+				team.PostWorkshopStatus = "pending"
+			}
+			teamsMap[teamID] = team
+			teamOrder = append(teamOrder, teamID)
+		}
+		if dimensionID.Valid && avgScore.Valid {
+			team.Dimensions = append(team.Dimensions, healthcheck.DimensionSummary{
+				DimensionID:   dimensionID.String,
+				AvgScore:      avgScore.Float64,
+				ResponseCount: int(responseCount.Int64),
+			})
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return nil, fmt.Errorf("rows error: %w", err)
+	}
+	teams := make([]healthcheck.TeamHealthSummary, 0, len(teamOrder))
+	for _, id := range teamOrder {
+		teams = append(teams, *teamsMap[id])
+	}
 	return teams, nil
 }
 
@@ -487,6 +603,55 @@ func (r *HealthCheckRepository) FindAggregatedDimensionsByManager(ctx context.Co
 	}
 
 	return dimensions, nil
+}
+
+// FindPostWorkshopRadarByManager loads completed post-workshop rows for supervised
+// teams and aggregates them with equal pod weight. A non-empty assessmentPeriod
+// limits both the chart and the completion list to that period. Individual
+// surveys and incomplete workshops are not read.
+func (r *HealthCheckRepository) FindPostWorkshopRadarByManager(ctx context.Context, managerID string, assessmentPeriod string) (healthcheck.PostWorkshopRadar, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT t.id, t.name, s.assessment_period, s.id, r.dimension_id, r.score
+		FROM health_check_sessions s
+		INNER JOIN team_supervisors ts ON ts.team_id = s.team_id AND ts.user_id = $1
+		INNER JOIN teams t ON t.id = s.team_id
+		LEFT JOIN health_check_responses r ON r.session_id = s.id
+		WHERE s.survey_type = 'post_workshop'
+			AND s.completed = true
+			AND s.assessment_period IS NOT NULL
+			AND s.assessment_period <> ''
+			AND ($2 = '' OR s.assessment_period = $2)
+	`, managerID, assessmentPeriod)
+	if err != nil {
+		return healthcheck.PostWorkshopRadar{}, fmt.Errorf("failed to query post-workshop radar: %w", err)
+	}
+	defer rows.Close()
+
+	var input []healthcheck.RadarInputRow
+	for rows.Next() {
+		var teamID, teamName, period, sessionID string
+		var dimensionID sql.NullString
+		var score sql.NullFloat64
+		if err := rows.Scan(&teamID, &teamName, &period, &sessionID, &dimensionID, &score); err != nil {
+			return healthcheck.PostWorkshopRadar{}, fmt.Errorf("failed to scan post-workshop radar row: %w", err)
+		}
+		row := healthcheck.RadarInputRow{
+			TeamID:    teamID,
+			TeamName:  teamName,
+			Period:    period,
+			SessionID: sessionID,
+		}
+		if dimensionID.Valid && score.Valid {
+			row.DimensionID = dimensionID.String
+			row.Score = score.Float64
+			row.HasScore = true
+		}
+		input = append(input, row)
+	}
+	if err := rows.Err(); err != nil {
+		return healthcheck.PostWorkshopRadar{}, fmt.Errorf("rows error: %w", err)
+	}
+	return healthcheck.AggregatePostWorkshopRadar(input, assessmentPeriod == ""), nil
 }
 
 // GetTeamSubmissionStatus returns submission status for a team in a given assessment period

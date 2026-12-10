@@ -29,21 +29,25 @@ jobs:
     if: github.event_name == 'pull_request'
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Dependency Review
-        uses: actions/dependency-review-action@v4
+        uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4
         with:
           # Fail on high or critical vulnerabilities
           fail-on-severity: high
           # Allow specific licenses commonly used in OSS.
           allow-licenses: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, 0BSD
-          # github.com/swaggo/swag's detected license expression is
-          # "Apache-2.0 AND CC-BY-3.0 AND MIT" (its own LICENSE file is plain
-          # MIT; the CC-BY-3.0 component comes from vendored OpenAPI
-          # schema/example content, not code). Exempt only that package
-          # rather than allowing CC-BY-3.0 repository-wide.
-          allow-dependencies-licenses: pkg:golang/github.com/swaggo/swag
+          # Exempt individual packages whose detected license expression is wider
+          # than the license of the code we use, instead of widening allow-licenses.
+          # swaggo/swag: "Apache-2.0 AND CC-BY-3.0 AND MIT" because of vendored
+          # OpenAPI examples; its own license is MIT.
+          # golang.org/x/sys v0.40.0: "BSD-3-Clause AND LicenseRef-scancode-google-patent-license-golang"
+          # because of Go's patent notice. The module license remains BSD-3-Clause.
+          # The version is pinned so a later release is reviewed again.
+          # The tests module replaces the backend with ../backend, so dependency
+          # review sees a local module and cannot read its Apache-2.0 license.
+          allow-dependencies-licenses: pkg:golang/github.com/swaggo/swag, pkg:golang/golang.org/x/sys@v0.40.0, pkg:golang/github.com/agopalakrishnan/teams360/backend
 
   # =============================================================================
   # Container Image Scanning (on releases)

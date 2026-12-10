@@ -3,7 +3,10 @@ package trends
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"sort"
 
+	"github.com/agopalakrishnan/teams360/backend/domain/healthcheck"
 	"github.com/agopalakrishnan/teams360/backend/interfaces/dto"
 )
 
@@ -39,33 +42,44 @@ type TrendResult struct {
 	Dimensions []dto.DimensionTrend
 }
 
-// GetTrendsForTeam returns trend data for a single team
+// GetTrendsForTeam returns trend data for a single team across every survey type.
 func (s *Service) GetTrendsForTeam(ctx context.Context, teamID string) (*TrendResult, error) {
-	// Get distinct assessment periods for this team
-	periodsQuery := `
+	return s.teamTrends(ctx, teamID, "")
+}
+
+// GetPostWorkshopTrendsForTeam returns completed post-workshop averages only.
+// Periods with no post-workshop session are omitted. A dimension with no score
+// in an included period is 0, which callers treat as absent because valid scores are 1–3.
+func (s *Service) GetPostWorkshopTrendsForTeam(ctx context.Context, teamID string) (*TrendResult, error) {
+	return s.teamTrends(ctx, teamID, "post_workshop")
+}
+
+// teamTrends is the shared team query. surveyType empty includes every survey type.
+func (s *Service) teamTrends(ctx context.Context, teamID, surveyType string) (*TrendResult, error) {
+	surveyClause := ""
+	args := []any{teamID}
+	if surveyType != "" {
+		surveyClause = "AND survey_type = $2"
+		args = append(args, surveyType)
+	}
+	periodsQuery := fmt.Sprintf(`
 		SELECT DISTINCT assessment_period
 		FROM health_check_sessions
 		WHERE team_id = $1
 			AND completed = true
 			AND assessment_period IS NOT NULL
 			AND assessment_period != ''
-		ORDER BY assessment_period
-	`
-
-	periods, err := s.fetchPeriods(ctx, periodsQuery, teamID)
+			%s
+	`, surveyClause)
+	periods, err := s.fetchPeriods(ctx, periodsQuery, args...)
 	if err != nil {
 		return nil, err
 	}
-
+	sortTrendPeriods(periods)
 	if len(periods) == 0 {
-		return &TrendResult{
-			Periods:    []string{},
-			Dimensions: []dto.DimensionTrend{},
-		}, nil
+		return &TrendResult{Periods: []string{}, Dimensions: []dto.DimensionTrend{}}, nil
 	}
-
-	// Get average scores per dimension per period
-	trendsQuery := `
+	trendsQuery := fmt.Sprintf(`
 		SELECT
 			hcr.dimension_id,
 			hcs.assessment_period,
@@ -76,19 +90,14 @@ func (s *Service) GetTrendsForTeam(ctx context.Context, teamID string) (*TrendRe
 			AND hcs.completed = true
 			AND hcs.assessment_period IS NOT NULL
 			AND hcs.assessment_period != ''
+			%s
 		GROUP BY hcr.dimension_id, hcs.assessment_period
-		ORDER BY hcr.dimension_id, hcs.assessment_period
-	`
-
-	dimensions, err := s.fetchTrendData(ctx, trendsQuery, teamID, periods)
+	`, surveyClause)
+	dimensions, err := s.fetchTrendData(ctx, trendsQuery, periods, args...)
 	if err != nil {
 		return nil, err
 	}
-
-	return &TrendResult{
-		Periods:    periods,
-		Dimensions: dimensions,
-	}, nil
+	return &TrendResult{Periods: periods, Dimensions: dimensions}, nil
 }
 
 // GetTrendsForManager returns aggregated trend data across all teams supervised by a manager.
@@ -111,6 +120,7 @@ func (s *Service) GetTrendsForManager(ctx context.Context, managerID string) (*T
 	if err != nil {
 		return nil, err
 	}
+	sortTrendPeriods(periods)
 
 	if len(periods) == 0 {
 		return &TrendResult{
@@ -160,7 +170,7 @@ func (s *Service) GetTrendsForManager(ctx context.Context, managerID string) (*T
 		ORDER BY hcr.dimension_id, es.assessment_period
 	`
 
-	dimensions, err := s.fetchTrendData(ctx, trendsQuery, managerID, periods)
+	dimensions, err := s.fetchTrendData(ctx, trendsQuery, periods, managerID)
 	if err != nil {
 		return nil, err
 	}
@@ -172,8 +182,8 @@ func (s *Service) GetTrendsForManager(ctx context.Context, managerID string) (*T
 }
 
 // fetchPeriods executes a periods query and returns the distinct periods
-func (s *Service) fetchPeriods(ctx context.Context, query string, id string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, query, id)
+func (s *Service) fetchPeriods(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -190,10 +200,24 @@ func (s *Service) fetchPeriods(ctx context.Context, query string, id string) ([]
 	return periods, nil
 }
 
-// fetchTrendData executes a trends query and returns the dimension trends
-// Always returns all 11 dimensions, with 0 scores for periods where no data exists
-func (s *Service) fetchTrendData(ctx context.Context, query string, id string, periods []string) ([]dto.DimensionTrend, error) {
-	rows, err := s.db.QueryContext(ctx, query, id)
+func sortTrendPeriods(periods []string) {
+	sort.SliceStable(periods, func(i, j int) bool {
+		left, leftOK := healthcheck.AssessmentPeriodSortKey(periods[i])
+		right, rightOK := healthcheck.AssessmentPeriodSortKey(periods[j])
+		if leftOK != rightOK {
+			return leftOK
+		}
+		if leftOK && left != right {
+			return left < right
+		}
+		return periods[i] < periods[j]
+	})
+}
+
+// fetchTrendData executes a trends query and returns the dimension trends.
+// It always returns all 11 dimensions, with 0 scores for periods where no data exists.
+func (s *Service) fetchTrendData(ctx context.Context, query string, periods []string, args ...any) ([]dto.DimensionTrend, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

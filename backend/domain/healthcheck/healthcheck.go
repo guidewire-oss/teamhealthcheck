@@ -38,6 +38,8 @@ type TeamHealthSummary struct {
 	TeamName           string             `json:"teamName"`
 	SubmissionCount    int                `json:"submissionCount"`
 	OverallHealth      float64            `json:"overallHealth"`
+	HasScore           bool               `json:"hasScore"`
+	SubmittedAt        string             `json:"submittedAt,omitempty"`
 	Dimensions         []DimensionSummary `json:"dimensions"`
 	PostWorkshopStatus string             `json:"postWorkshopStatus,omitempty"`
 }
@@ -192,7 +194,17 @@ type Repository interface {
 
 	// Advanced queries for manager dashboard
 	FindTeamHealthByManager(ctx context.Context, managerID string, assessmentPeriod string) ([]TeamHealthSummary, error)
+	// FindPostWorkshopTeamHealthByManager counts only completed post-workshop
+	// sessions. OverallHealth is set and HasScore is true only when that session
+	// has at least one stored score. Missing dimension rows are omitted from the
+	// average; they are not treated as zero.
+	FindPostWorkshopTeamHealthByManager(ctx context.Context, managerID string, assessmentPeriod string) ([]TeamHealthSummary, error)
 	FindAggregatedDimensionsByManager(ctx context.Context, managerID string, assessmentPeriod string) ([]DimensionSummary, error)
+	// FindPostWorkshopRadarByManager returns equal-pod post-workshop radar
+	// scores and the completed-workshop list. It does not fall back to
+	// individual surveys. assessmentPeriod empty means every period, averaged
+	// equally after the per-period pod average.
+	FindPostWorkshopRadarByManager(ctx context.Context, managerID string, assessmentPeriod string) (PostWorkshopRadar, error)
 
 	// Team submission status for post-workshop survey
 	GetTeamSubmissionStatus(ctx context.Context, teamID string, assessmentPeriod string) (*TeamSubmissionStatus, error)
