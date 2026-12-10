@@ -42,11 +42,12 @@ jobs:
           # than the license of the code we use, instead of widening allow-licenses.
           # swaggo/swag: "Apache-2.0 AND CC-BY-3.0 AND MIT" because of vendored
           # OpenAPI examples; its own license is MIT.
-          # golang.org/x/sys: "BSD-3-Clause AND LicenseRef-scancode-google-patent-license-golang"
+          # golang.org/x/sys v0.40.0: "BSD-3-Clause AND LicenseRef-scancode-google-patent-license-golang"
           # because of Go's patent notice. The module license remains BSD-3-Clause.
+          # The version is pinned so a later release is reviewed again.
           # The tests module replaces the backend with ../backend, so dependency
           # review sees a local module and cannot read its Apache-2.0 license.
-          allow-dependencies-licenses: pkg:golang/github.com/swaggo/swag, pkg:golang/golang.org/x/sys, pkg:golang/github.com/agopalakrishnan/teams360/backend
+          allow-dependencies-licenses: pkg:golang/github.com/swaggo/swag, pkg:golang/golang.org/x/sys@v0.40.0, pkg:golang/github.com/agopalakrishnan/teams360/backend
 
   # =============================================================================
   # Container Image Scanning (on releases)

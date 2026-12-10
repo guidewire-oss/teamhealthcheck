@@ -15,9 +15,9 @@ import (
 var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 	/*
 	 * This test suite verifies the COMPLETE data flow:
-	 * 1. Team member submits health check survey with KNOWN values
-	 * 2. Manager logs in and views dashboard
-	 * 3. Dashboard shows EXACT data that was submitted
+	 * 1. Team member submits an individual survey with known values
+	 * 2. Manager logs in and views the post-workshop card
+	 * 3. That individual survey is stored, and it is excluded from the card
 	 *
 	 * This is the most critical test - it catches disconnects between
 	 * frontend submission and backend/dashboard display.
@@ -37,9 +37,9 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 		}
 	})
 
-	Describe("Team member submits survey, manager verifies data", func() {
+	Describe("Team member submits an individual survey", func() {
 		Context("when a team member submits a complete health check", func() {
-			It("should be visible on manager dashboard with correct scores", func() {
+			It("should be stored and excluded from the manager post-workshop card", func() {
 				// ========================================
 				// SETUP: Use existing seeded users (e2e_demo, e2e_manager1)
 				// Create a unique team just for this test to track data flow
@@ -264,7 +264,7 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 				// ========================================
 				// STEP 5: Verify team data on manager dashboard
 				// ========================================
-				By("Verifying submitted data appears on manager dashboard")
+				By("Verifying the individual survey is excluded from the post-workshop card")
 
 				// e2e_manager1 supervises this test's team. Scope every check to that
 				// team's own card, so another team's data cannot satisfy them.

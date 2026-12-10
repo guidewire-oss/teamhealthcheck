@@ -183,30 +183,32 @@ export default function DashboardPage() {
 
   const loadTeamInfo = (forTeamId: string) => {
     const requestId = ++teamInfoRequest.current;
+    const loadStatus = (period: string) => {
+      getTeamSubmissionStatus(forTeamId, period)
+        .then((status) => {
+          if (requestId !== teamInfoRequest.current) return;
+          setSubmissionStatus(status);
+        })
+        .catch((err) => {
+          if (requestId !== teamInfoRequest.current) return;
+          console.error('Failed to fetch submission status:', err);
+        });
+    };
     getTeamInfoCached(forTeamId)
       .then((teamInfo) => {
-        if (requestId !== teamInfoRequest.current) return null;
+        if (requestId !== teamInfoRequest.current) return;
         setTeamName(teamInfo.name);
         setTeamMembers(teamInfo.members.map(m => ({ id: m.id, name: m.fullName })));
         setTeamCadence(teamInfo.cadence);
         const currentPeriod = getAssessmentPeriod(new Date(), toCadence(teamInfo.cadence));
         setAutoTakeSurveyPeriod(currentPeriod);
         setTakeSurveyPeriod(currentPeriod);
-        return getTeamSubmissionStatus(forTeamId, currentPeriod);
+        loadStatus(currentPeriod);
       })
       .catch(() => {
-        if (requestId !== teamInfoRequest.current) return null;
-        setTeamMembers([]);
-        const currentPeriod = getAssessmentPeriod(new Date());
-        return getTeamSubmissionStatus(forTeamId, currentPeriod);
-      })
-      .then((status) => {
-        if (requestId !== teamInfoRequest.current || status == null) return;
-        setSubmissionStatus(status);
-      })
-      .catch((err) => {
         if (requestId !== teamInfoRequest.current) return;
-        console.error('Failed to fetch submission status:', err);
+        setTeamMembers([]);
+        loadStatus(getAssessmentPeriod(new Date()));
       });
   };
 
