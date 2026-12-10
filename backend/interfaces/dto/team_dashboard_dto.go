@@ -30,14 +30,17 @@ type IndividualResponses struct {
 	Responses []IndividualUserResponse `json:"responses"`
 } //@name IndividualResponses
 
-// IndividualUserResponse represents one user's full health check session
+// IndividualUserResponse represents one user's full health check session.
+// AssessmentPeriod is the period stored on the session. It is not rewritten
+// when dashboard labels collapse legacy period strings for display.
 type IndividualUserResponse struct {
-	SessionID  string                    `json:"sessionId"`
-	UserID     string                    `json:"userId"`
-	UserName   string                    `json:"userName"`
-	Date       string                    `json:"date"`
-	SurveyType string                    `json:"surveyType"`
-	Dimensions []IndividualDimensionResp `json:"dimensions"`
+	SessionID        string                    `json:"sessionId"`
+	UserID           string                    `json:"userId"`
+	UserName         string                    `json:"userName"`
+	Date             string                    `json:"date"`
+	SurveyType       string                    `json:"surveyType"`
+	AssessmentPeriod string                    `json:"assessmentPeriod"`
+	Dimensions       []IndividualDimensionResp `json:"dimensions"`
 } //@name IndividualUserResponse
 
 // IndividualDimensionResp represents a user's response for one dimension

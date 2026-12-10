@@ -1880,6 +1880,12 @@ const docTemplate = `{
                         "description": "Filter by assessment period",
                         "name": "assessmentPeriod",
                         "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "post_workshop uses completed post-workshop sessions only, with equal pod weight and equal period weight",
+                        "name": "surveyScope",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -2069,6 +2075,12 @@ const docTemplate = `{
                         "type": "string",
                         "description": "Filter by assessment period",
                         "name": "assessmentPeriod",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "post_workshop limits scores and submission counts to completed post-workshop sessions",
+                        "name": "surveyScope",
                         "in": "query"
                     }
                 ],
@@ -2580,7 +2592,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns each completed survey session for the team with the submitting member's identity attached (not anonymized), newest first, including per-dimension score, trend, and comment. Results can be narrowed to one assessment period via a query parameter. Access requires membership on the team.",
+                "description": "Returns each completed survey session for the team with the submitting member's identity attached (not anonymized), newest first, including the stored assessment period, survey type, and per-dimension score, trend, and comment. Results can be narrowed to one assessment period via a query parameter. Access requires membership on the team.",
                 "produces": [
                     "application/json"
                 ],
@@ -2699,6 +2711,12 @@ const docTemplate = `{
                         "name": "teamId",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "post_workshop returns only completed post-workshop periods",
+                        "name": "surveyType",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -3507,6 +3525,23 @@ const docTemplate = `{
             },
             "type": "object"
         },
+        "DuplicateWorkshop": {
+            "properties": {
+                "period": {
+                    "type": "string"
+                },
+                "sessionCount": {
+                    "type": "integer"
+                },
+                "teamId": {
+                    "type": "string"
+                },
+                "teamName": {
+                    "type": "string"
+                }
+            },
+            "type": "object"
+        },
         "ErrorResponse": {
             "properties": {
                 "code": {
@@ -3851,6 +3886,10 @@ const docTemplate = `{
         },
         "IndividualUserResponse": {
             "properties": {
+                "assessmentPeriod": {
+                    "example": "2026 H2",
+                    "type": "string"
+                },
                 "date": {
                     "example": "2026-09-08T10:21:33Z",
                     "type": "string"
@@ -3945,9 +3984,21 @@ const docTemplate = `{
                     "example": "2025 - 1st Half",
                     "type": "string"
                 },
+                "completedPeriods": {
+                    "items": {
+                        "$ref": "#/definitions/RadarPeriodGroup"
+                    },
+                    "type": "array"
+                },
                 "dimensions": {
                     "items": {
                         "$ref": "#/definitions/DimensionSummary"
+                    },
+                    "type": "array"
+                },
+                "duplicateWorkshops": {
+                    "items": {
+                        "$ref": "#/definitions/DuplicateWorkshop"
                     },
                     "type": "array"
                 },
@@ -4084,6 +4135,34 @@ const docTemplate = `{
                 },
                 "scopes": {
                     "type": "string"
+                }
+            },
+            "type": "object"
+        },
+        "RadarCompletedPod": {
+            "properties": {
+                "hasScore": {
+                    "type": "boolean"
+                },
+                "teamId": {
+                    "type": "string"
+                },
+                "teamName": {
+                    "type": "string"
+                }
+            },
+            "type": "object"
+        },
+        "RadarPeriodGroup": {
+            "properties": {
+                "period": {
+                    "type": "string"
+                },
+                "pods": {
+                    "items": {
+                        "$ref": "#/definitions/RadarCompletedPod"
+                    },
+                    "type": "array"
                 }
             },
             "type": "object"
@@ -4479,6 +4558,9 @@ const docTemplate = `{
                     },
                     "type": "array"
                 },
+                "hasScore": {
+                    "type": "boolean"
+                },
                 "overallHealth": {
                     "example": 2.890909090909091,
                     "type": "number"
@@ -4490,6 +4572,9 @@ const docTemplate = `{
                 "submissionCount": {
                     "example": 5,
                     "type": "integer"
+                },
+                "submittedAt": {
+                    "type": "string"
                 },
                 "teamId": {
                     "example": "team-phoenix",

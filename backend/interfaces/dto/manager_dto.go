@@ -5,6 +5,8 @@ type TeamHealthSummary struct {
 	TeamID             string             `json:"teamId"`
 	TeamName           string             `json:"teamName"`
 	OverallHealth      float64            `json:"overallHealth"`
+	HasScore           bool               `json:"hasScore"`
+	SubmittedAt        string             `json:"submittedAt,omitempty"`
 	SubmissionCount    int                `json:"submissionCount"`
 	Dimensions         []DimensionSummary `json:"dimensions"`
 	PostWorkshopStatus string             `json:"postWorkshopStatus,omitempty"`
@@ -25,11 +27,35 @@ type ManagerTeamsHealthResponse struct {
 	AssessmentPeriod string              `json:"assessmentPeriod,omitempty"`
 } //@name ManagerTeamsHealthResponse
 
-// ManagerRadarResponse represents aggregated radar chart data for manager
+// RadarCompletedPod is a pod with a completed post-workshop session in one period.
+type RadarCompletedPod struct {
+	TeamID   string `json:"teamId"`
+	TeamName string `json:"teamName"`
+	HasScore bool   `json:"hasScore"`
+} //@name RadarCompletedPod
+
+// RadarPeriodGroup is the completion list for one assessment period.
+type RadarPeriodGroup struct {
+	Period string              `json:"period"`
+	Pods   []RadarCompletedPod `json:"pods"`
+} //@name RadarPeriodGroup
+
+// DuplicateWorkshop reports multiple completed post-workshop sessions for one pod and period.
+type DuplicateWorkshop struct {
+	TeamID       string `json:"teamId"`
+	TeamName     string `json:"teamName"`
+	Period       string `json:"period"`
+	SessionCount int    `json:"sessionCount"`
+} //@name DuplicateWorkshop
+
+// ManagerRadarResponse represents aggregated radar chart data for manager.
+// CompletedPeriods and DuplicateWorkshops are set only for the post-workshop scope.
 type ManagerRadarResponse struct {
-	ManagerID        string             `json:"managerId"`
-	Dimensions       []DimensionSummary `json:"dimensions"`
-	AssessmentPeriod string             `json:"assessmentPeriod,omitempty"`
+	ManagerID          string              `json:"managerId"`
+	Dimensions         []DimensionSummary  `json:"dimensions"`
+	AssessmentPeriod   string              `json:"assessmentPeriod,omitempty"`
+	CompletedPeriods   []RadarPeriodGroup  `json:"completedPeriods,omitempty"`
+	DuplicateWorkshops []DuplicateWorkshop `json:"duplicateWorkshops,omitempty"`
 } //@name ManagerRadarResponse
 
 // ManagerTrendsResponse represents trend data for manager's teams

@@ -91,6 +91,49 @@ func (s *Service) GetTrendsForTeam(ctx context.Context, teamID string) (*TrendRe
 	}, nil
 }
 
+// GetPostWorkshopTrendsForTeam returns completed post-workshop averages only.
+// Periods with no post-workshop session are omitted. A dimension with no score
+// in an included period is 0, which callers treat as absent because valid scores are 1–3.
+func (s *Service) GetPostWorkshopTrendsForTeam(ctx context.Context, teamID string) (*TrendResult, error) {
+	periodsQuery := `
+		SELECT DISTINCT assessment_period
+		FROM health_check_sessions
+		WHERE team_id = $1
+			AND completed = true
+			AND survey_type = 'post_workshop'
+			AND assessment_period IS NOT NULL
+			AND assessment_period != ''
+		ORDER BY assessment_period
+	`
+	periods, err := s.fetchPeriods(ctx, periodsQuery, teamID)
+	if err != nil {
+		return nil, err
+	}
+	if len(periods) == 0 {
+		return &TrendResult{Periods: []string{}, Dimensions: []dto.DimensionTrend{}}, nil
+	}
+	trendsQuery := `
+		SELECT
+			hcr.dimension_id,
+			hcs.assessment_period,
+			AVG(hcr.score) as avg_score
+		FROM health_check_responses hcr
+		INNER JOIN health_check_sessions hcs ON hcr.session_id = hcs.id
+		WHERE hcs.team_id = $1
+			AND hcs.completed = true
+			AND hcs.survey_type = 'post_workshop'
+			AND hcs.assessment_period IS NOT NULL
+			AND hcs.assessment_period != ''
+		GROUP BY hcr.dimension_id, hcs.assessment_period
+		ORDER BY hcr.dimension_id, hcs.assessment_period
+	`
+	dimensions, err := s.fetchTrendData(ctx, trendsQuery, teamID, periods)
+	if err != nil {
+		return nil, err
+	}
+	return &TrendResult{Periods: periods, Dimensions: dimensions}, nil
+}
+
 // GetTrendsForManager returns aggregated trend data across all teams supervised by a manager.
 // Prefers post-workshop sessions when available for a team+period, otherwise falls back to individual sessions.
 func (s *Service) GetTrendsForManager(ctx context.Context, managerID string) (*TrendResult, error) {

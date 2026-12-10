@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -32,7 +33,10 @@ var _ = Describe("Admin API", func() {
 	BeforeEach(func() {
 		gin.SetMode(gin.TestMode)
 
-		databaseURL := "postgres://postgres:postgres@localhost:5432/teams360_test?sslmode=disable"
+		databaseURL := os.Getenv("TEST_DATABASE_URL")
+		if databaseURL == "" {
+			databaseURL = "postgres://postgres:postgres@localhost:5432/teams360_test?sslmode=disable"
+		}
 		var err error
 		db, err = sql.Open("postgres", databaseURL)
 		Expect(err).NotTo(HaveOccurred())
