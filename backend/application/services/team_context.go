@@ -125,6 +125,9 @@ func (s *TeamContextService) Resolve(ctx context.Context, userID, globalLevel st
 		if !IsOrgWideLevel(globalLevel) {
 			return Context{}, ErrContextNotAllowed
 		}
+		if req.Role != "" && req.Role != OrgRole {
+			return Context{}, ErrContextNotAllowed
+		}
 		return Context{Type: ContextTypeOrg, Role: OrgRole, LevelID: globalLevel}, nil
 
 	case ContextTypeTeam:

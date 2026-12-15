@@ -334,8 +334,15 @@ var _ = Describe("Integration: team-scoped roles and contexts", func() {
 			Expect(selectTeam("does-not-exist").Code).To(Equal(http.StatusForbidden))
 		})
 
-		It("ignores a client-supplied role", func() {
+		It("rejects a client-supplied role that does not match the stored role", func() {
 			w := call("POST", "/api/v1/auth/context", loginToken, map[string]string{"type": "team", "teamId": "ctx-b", "role": "lead"})
+			Expect(w.Code).To(Equal(http.StatusForbidden))
+			w = call("POST", "/api/v1/auth/context", loginToken, map[string]string{"type": "team", "teamId": "ctx-a", "role": "member"})
+			Expect(w.Code).To(Equal(http.StatusForbidden))
+		})
+
+		It("accepts a client-supplied role that matches the stored role", func() {
+			w := call("POST", "/api/v1/auth/context", loginToken, map[string]string{"type": "team", "teamId": "ctx-b", "role": "member"})
 			Expect(w.Code).To(Equal(http.StatusOK))
 			Expect(data(w)["context"].(map[string]any)["role"]).To(Equal("member"))
 		})

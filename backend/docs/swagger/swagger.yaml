@@ -877,6 +877,8 @@ definitions:
         type: object
     SelectContextRequest:
         properties:
+            role:
+                type: string
             teamId:
                 type: string
             type:

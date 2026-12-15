@@ -2,17 +2,22 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { AlertCircle, Loader2 } from 'lucide-react';
+import { AlertCircle, Building2, ChevronDown, Loader2, User, Users, type LucideIcon } from 'lucide-react';
 import { logout } from '@/lib/auth';
 import {
-  contextKey,
   describeContext,
   fetchContexts,
-  groupContexts,
+  findContext,
+  roleSections,
   routeForLevel,
   selectContext,
   type AuthContext,
+  type ChooserRole,
 } from '@/lib/contexts';
+
+const ROLE_ICONS: Record<ChooserRole, LucideIcon> = { org: Building2, lead: Users, member: User };
+
+const podCount = (n: number) => `${n} ${n === 1 ? 'pod' : 'pods'}`;
 
 /**
  * Post-sign-in team/role chooser. This is an application step after
@@ -22,7 +27,8 @@ import {
 export default function SelectContextPage() {
   const router = useRouter();
   const [contexts, setContexts] = useState<AuthContext[] | null>(null);
-  const [selected, setSelected] = useState<string>('');
+  const [role, setRole] = useState<ChooserRole | ''>('');
+  const [podId, setPodId] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -52,7 +58,9 @@ export default function SelectContextPage() {
           // Nothing to choose: open the only context.
           await open(list[0]);
         } else if (list.length > 1) {
-          setSelected(contextKey(list[0]));
+          const first = roleSections(list)[0];
+          setRole(first.role);
+          setPodId(first.pods.length === 1 ? first.pods[0].id : '');
         }
       } catch {
         if (!cancelled) setError('We could not load your teams. Please try again.');
@@ -68,8 +76,18 @@ export default function SelectContextPage() {
     router.replace('/login');
   };
 
+  // Changing role drops the pod: a pod picked under one role is not assumed for another.
+  const chooseRole = (next: ChooserRole) => {
+    if (next === role) return;
+    const pods = roleSections(contexts ?? []).find((s) => s.role === next)?.pods ?? [];
+    setRole(next);
+    setPodId(pods.length === 1 ? pods[0].id : '');
+  };
+
+  // Only a role/pod pair the server listed can be submitted.
+  const choice = contexts && role ? findContext(contexts, role, podId) : undefined;
+
   const handleContinue = () => {
-    const choice = contexts?.find((c) => contextKey(c) === selected);
     if (choice) void open(choice);
   };
 
@@ -78,8 +96,8 @@ export default function SelectContextPage() {
   const single = contexts !== null && contexts.length === 1;
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 flex items-center justify-center p-4">
-      <div className="bg-white rounded-xl shadow-lg p-8 max-w-md w-full" data-testid="select-context">
+    <div className="min-h-screen bg-[#F5F7FB] flex items-center justify-center px-4 py-8">
+      <div className="bg-white rounded-xl border border-[#DDE2EA] shadow-sm p-5 sm:p-7 w-full max-w-[28.75rem]" data-testid="select-context">
         {(loading || single) && !error && (
           <div className="text-center">
             <Loader2 className="w-10 h-10 text-indigo-600 animate-spin mx-auto mb-4" />
@@ -130,55 +148,110 @@ export default function SelectContextPage() {
               handleContinue();
             }}
           >
-            <h1 className="text-xl font-semibold text-gray-900 mb-1">Select a team and role</h1>
-            <p className="text-sm text-gray-600 mb-6">Choose which dashboard to open.</p>
+            <div className="mb-5 flex items-center gap-3" data-testid="brand-row">
+              <span className="text-base font-bold tracking-wide text-indigo-600">THC</span>
+              <span aria-hidden="true" className="h-4 w-px bg-gray-300" />
+              <span className="text-sm text-gray-500">Team Health Check</span>
+            </div>
+            <h1 id="select-context-heading" className="text-2xl leading-8 font-semibold text-gray-900">
+              Select your workspace
+            </h1>
+            <p className="mt-1 mb-5 text-sm text-gray-600">Choose a role and pod to continue.</p>
 
-            {groupContexts(contexts).map((group) => (
-              <fieldset key={group.label} className="mb-5">
-                <legend className="text-xs font-semibold uppercase tracking-wide text-gray-500 mb-2">
-                  {group.label}
-                </legend>
-                <div className="space-y-2">
-                  {group.items.map((c) => {
-                    const key = contextKey(c);
-                    const { title, subtitle } = describeContext(c);
-                    return (
-                      <label
-                        key={key}
-                        className={`flex items-start gap-3 rounded-lg border p-3 cursor-pointer ${
-                          selected === key ? 'border-indigo-500 bg-indigo-50' : 'border-gray-200 hover:bg-gray-50'
+            <div role="radiogroup" aria-labelledby="select-context-heading" className="space-y-3">
+              {roleSections(contexts).map((section) => {
+                const active = role === section.role;
+                const selectId = `pod-${section.role}`;
+                const org = section.role === 'org';
+                const Icon = ROLE_ICONS[section.role];
+                return (
+                  <div
+                    key={section.role}
+                    className={`rounded-[10px] border p-4 transition-colors ${
+                      active ? 'border-indigo-600 bg-[#F5F3FF]' : 'border-[#DDE2EA] bg-white hover:border-gray-300'
+                    }`}
+                    data-testid={`role-section-${section.role}`}
+                  >
+                    <label className="flex cursor-pointer items-center gap-3">
+                      <input
+                        type="radio"
+                        name="role"
+                        value={section.role}
+                        checked={active}
+                        onChange={() => chooseRole(section.role)}
+                        className="h-4 w-4 shrink-0 accent-indigo-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                      />
+                      <span
+                        aria-hidden="true"
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
+                          active ? 'border-indigo-200 bg-white text-indigo-600' : 'border-gray-200 bg-gray-50 text-gray-400'
                         }`}
                       >
-                        <input
-                          type="radio"
-                          name="context"
-                          value={key}
-                          checked={selected === key}
-                          onChange={() => setSelected(key)}
-                          className="mt-1"
-                        />
-                        <span>
-                          <span className="block text-sm font-medium text-gray-900">{title}</span>
-                          <span className="block text-xs text-gray-500">{subtitle}</span>
+                        <Icon className="h-[18px] w-[18px]" strokeWidth={1.75} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-base font-semibold leading-6 text-gray-900">{section.label}</span>
+                        {org && (
+                          <span className="block text-xs text-gray-500">
+                            {describeContext(contexts.find((c) => c.type === 'org')!).subtitle}
+                          </span>
+                        )}
+                      </span>
+                      {!org && (
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${
+                            active ? 'bg-indigo-100 text-indigo-700' : 'bg-gray-100 text-gray-600'
+                          }`}
+                        >
+                          {podCount(section.pods.length)}
                         </span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </fieldset>
-            ))}
+                      )}
+                    </label>
+                    {!org && (
+                      <div className="mt-3 pl-[3.25rem]">
+                        <label htmlFor={selectId} className="mb-2 block text-[0.8125rem] font-medium text-gray-700">
+                          {section.label} pod
+                        </label>
+                        <div className="relative">
+                          <select
+                            id={selectId}
+                            name={selectId}
+                            value={active ? podId : ''}
+                            disabled={!active || submitting}
+                            onChange={(e) => setPodId(e.target.value)}
+                            title={active ? section.pods.find((p) => p.id === podId)?.name : undefined}
+                            className="block h-[42px] w-full min-w-0 appearance-none truncate rounded-lg border border-[#DDE2EA] bg-white pl-3 pr-9 text-sm text-gray-900 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-500"
+                          >
+                            <option value="">Select a pod</option>
+                            {section.pods.map((pod) => (
+                              <option key={pod.id} value={pod.id}>
+                                {pod.name}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown
+                            aria-hidden="true"
+                            className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
 
             <button
               type="submit"
-              disabled={!selected || submitting}
-              className="w-full bg-indigo-600 text-white py-2.5 rounded-lg font-medium hover:bg-indigo-700 disabled:opacity-50"
+              disabled={!choice || submitting}
+              className="mt-5 h-11 w-full rounded-lg bg-indigo-600 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {submitting ? 'Opening...' : 'Continue'}
             </button>
             <button
               type="button"
               onClick={handleSignOut}
-              className="w-full mt-3 text-sm text-gray-500 hover:text-gray-700"
+              className="mx-auto mt-2 block h-10 rounded-lg px-4 text-sm text-gray-600 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
             >
               Sign out
             </button>

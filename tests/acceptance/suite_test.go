@@ -552,15 +552,23 @@ func seedIsolatedTeamMembership(userID string) string {
 }
 
 // chooseTeamContext completes the post-sign-in chooser for a user who has more
-// than one context. It selects the team and presses Continue.
+// than one context, opening the given pod as a Team Lead.
 func chooseTeamContext(page playwright.Page, teamID string) {
-	radio := page.Locator("input[name='context'][value='team:" + teamID + "']")
-	err := radio.WaitFor(playwright.LocatorWaitForOptions{
+	chooseContext(page, "lead", teamID)
+}
+
+// chooseContext completes the chooser for the given role ("lead" or "member"):
+// it picks that role, selects the pod in that role's dropdown and presses Continue.
+func chooseContext(page playwright.Page, role, teamID string) {
+	podSelect := page.Locator("select#pod-" + role)
+	err := podSelect.WaitFor(playwright.LocatorWaitForOptions{
 		State:   playwright.WaitForSelectorStateVisible,
 		Timeout: playwright.Float(15000),
 	})
+	Expect(err).NotTo(HaveOccurred(), "context chooser should offer a "+role+" pod dropdown")
+	Expect(page.Locator("input[name='role'][value='" + role + "']").Check()).To(Succeed())
+	_, err = podSelect.SelectOption(playwright.SelectOptionValues{Values: &[]string{teamID}})
 	Expect(err).NotTo(HaveOccurred(), "context chooser should offer team "+teamID)
-	Expect(radio.Check()).To(Succeed())
 	Expect(page.Locator("button[type='submit']:has-text('Continue')").Click()).To(Succeed())
 }
 

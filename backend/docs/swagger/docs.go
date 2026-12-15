@@ -4301,6 +4301,9 @@ const docTemplate = `{
         },
         "SelectContextRequest": {
             "properties": {
+                "role": {
+                    "type": "string"
+                },
                 "teamId": {
                     "type": "string"
                 },

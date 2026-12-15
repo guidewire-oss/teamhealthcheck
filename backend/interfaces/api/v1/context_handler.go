@@ -105,7 +105,7 @@ func (h *ContextHandler) SelectContext(c *gin.Context) {
 		return
 	}
 
-	resolved, err := h.contexts.Resolve(ctx, usr.ID, usr.HierarchyLevelID, services.ActiveContext{Type: req.Type, TeamID: req.TeamID})
+	resolved, err := h.contexts.Resolve(ctx, usr.ID, usr.HierarchyLevelID, services.ActiveContext{Type: req.Type, TeamID: req.TeamID, Role: req.Role})
 	if err != nil {
 		if err == services.ErrContextNotAllowed {
 			logger.Get().WithContext(ctx).Auth("context_select").

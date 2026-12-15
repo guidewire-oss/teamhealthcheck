@@ -96,7 +96,7 @@ var _ = Describe("E2E: Complete Data Flow", Label("e2e", "critical"), func() {
 				// e2e_demo belongs to the seeded team and this test's team, so sign-in
 				// shows the team/role chooser. Open this test's own team: the survey
 				// below must land in it and the manager must see it.
-				chooseTeamContext(page, testTeamID)
+				chooseContext(page, "member", testTeamID)
 
 				// Wait for redirect to home page (team members now go to /home first)
 				Eventually(func() string {
