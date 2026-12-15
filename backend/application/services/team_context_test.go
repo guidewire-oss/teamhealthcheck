@@ -160,6 +160,8 @@ func TestTeamContextService_Resolve(t *testing.T) {
 		{"org context for a team lead", "level-4", ActiveContext{Type: "org"}, Context{}, ErrContextNotAllowed},
 		{"org context for a manager", "level-3", ActiveContext{Type: "org"},
 			Context{Type: "org", Role: "org", LevelID: "level-3"}, nil},
+		{"asserted member role on a lead pod", "level-4", ActiveContext{Type: "team", TeamID: "podA", Role: "member"}, Context{}, ErrContextNotAllowed},
+		{"asserted team role on the org context", "level-3", ActiveContext{Type: "org", Role: "lead"}, Context{}, ErrContextNotAllowed},
 		{"unknown type", "level-4", ActiveContext{Type: "root"}, Context{}, ErrContextNotAllowed},
 		{"empty request", "level-4", ActiveContext{}, Context{}, ErrContextNotAllowed},
 	}

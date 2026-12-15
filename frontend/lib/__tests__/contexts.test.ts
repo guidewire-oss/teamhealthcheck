@@ -16,7 +16,8 @@ import {
   contextKey,
   describeContext,
   fetchContexts,
-  groupContexts,
+  findContext,
+  roleSections,
   routeForLevel,
   selectContext,
   type AuthContext,
@@ -54,25 +55,50 @@ describe('describeContext', () => {
   });
 });
 
-describe('groupContexts', () => {
-  it('orders organization, then leads, then users, and omits empty groups', () => {
-    const groups = groupContexts([podB, podA, org]);
-    expect(groups.map((g) => g.label)).toEqual(['Organization', 'Team Lead', 'User']);
-    expect(groupContexts([podB]).map((g) => g.label)).toEqual(['User']);
+describe('roleSections', () => {
+  const pod = (id: string, role: 'lead' | 'member', name = `Pod ${id}`): AuthContext => ({
+    type: 'team', teamId: id, teamName: name, role, levelId: role === 'lead' ? 'level-4' : 'level-5',
   });
 
-  it("keeps a manager's organization context with their lead and user pods, dropping none", () => {
-    // A manager (level-3) who also leads Pod A and is a developer in Pod B and Pod C.
-    const podC: AuthContext = { type: 'team', teamId: 'c', teamName: 'Pod C', role: 'member', levelId: 'level-5' };
-    const input = [podB, podC, podA, org];
-    const groups = groupContexts(input);
+  it('orders organization, Team Lead, User and omits empty roles', () => {
+    expect(roleSections([podB, podA, org]).map((s) => s.label)).toEqual(['Organization', 'Team Lead', 'User']);
+    expect(roleSections([podB]).map((s) => s.role)).toEqual(['member']);
+  });
 
-    expect(groups).toEqual([
-      { label: 'Organization', items: [org] },
-      { label: 'Team Lead', items: [podA] },
-      { label: 'User', items: [podB, podC] },
-    ]);
-    expect(groups.flatMap((g) => g.items)).toHaveLength(input.length);
+  it('keeps 2 lead pods and 5 member pods in their own role lists', () => {
+    const leads = [pod('l1', 'lead'), pod('l2', 'lead')];
+    const members = ['m1', 'm2', 'm3', 'm4', 'm5'].map((id) => pod(id, 'member'));
+    const sections = roleSections([...members, ...leads]);
+    expect(sections.find((s) => s.role === 'lead')!.pods.map((p) => p.id)).toEqual(['l1', 'l2']);
+    expect(sections.find((s) => s.role === 'member')!.pods.map((p) => p.id)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5']);
+  });
+
+  it('does not copy a pod into a role the server did not grant', () => {
+    const sections = roleSections([pod('x', 'lead')]);
+    expect(sections.map((s) => s.role)).toEqual(['lead']);
+  });
+
+  it('lists a pod under both roles only when the server returns both', () => {
+    const sections = roleSections([pod('x', 'lead'), pod('x', 'member')]);
+    expect(sections.map((s) => s.pods.map((p) => p.id))).toEqual([['x'], ['x']]);
+  });
+
+  it('removes duplicate pod IDs and sorts by readable name', () => {
+    const sections = roleSections([pod('2', 'member', 'Zeta'), pod('1', 'member', 'Alpha'), pod('2', 'member', 'Zeta')]);
+    expect(sections[0].pods).toEqual([{ id: '1', name: 'Alpha' }, { id: '2', name: 'Zeta' }]);
+  });
+
+  it('gives the organization role no pod list', () => {
+    expect(roleSections([org])[0].pods).toEqual([]);
+  });
+});
+
+describe('findContext', () => {
+  it('returns only a role and pod pair that was listed', () => {
+    expect(findContext([podA, podB], 'lead', 'a')).toBe(podA);
+    expect(findContext([podA, podB], 'member', 'a')).toBeUndefined();
+    expect(findContext([podA, podB], 'lead', '')).toBeUndefined();
+    expect(findContext([podA, org], 'org', '')).toBe(org);
   });
 });
 
@@ -99,7 +125,7 @@ describe('selectContext', () => {
     authenticatedFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({ context: podB, accessToken: 't', refreshToken: 'r', expiresIn: 1, user: {} }) });
     await selectContext(podB);
     const body = JSON.parse(authenticatedFetch.mock.calls[0][1].body);
-    expect(body).toEqual({ type: 'team', teamId: 'b' });
+    expect(body).toEqual({ type: 'team', teamId: 'b', role: 'member' });
   });
 
   it('sends only the type for the organization context', async () => {
@@ -108,7 +134,7 @@ describe('selectContext', () => {
     const [url, init] = authenticatedFetch.mock.calls[0];
     expect(url).toBe('/api/v1/auth/context');
     expect(init.method).toBe('POST');
-    expect(JSON.parse(init.body)).toEqual({ type: 'org' });
+    expect(JSON.parse(init.body)).toEqual({ type: 'org', role: 'org' });
   });
 
   it('stores the new session, clears team caches and tells other tabs', async () => {

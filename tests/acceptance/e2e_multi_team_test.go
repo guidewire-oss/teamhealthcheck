@@ -203,16 +203,15 @@ var _ = Describe("E2E: Multi-Team Switcher", Label("e2e"), func() {
 
 			By("Verifying the chooser offers both teams")
 			for _, teamID := range []string{teamAID, teamBID} {
-				radio := page.Locator("input[name='context'][value='team:" + teamID + "']")
-				Eventually(func() bool {
-					visible, _ := radio.IsVisible()
-					return visible
-				}, 10*time.Second, 500*time.Millisecond).Should(BeTrue(), "chooser should list "+teamID)
+				option := page.Locator("select#pod-lead option[value='" + teamID + "']")
+				Eventually(func() int {
+					n, _ := option.Count()
+					return n
+				}, 10*time.Second, 500*time.Millisecond).Should(Equal(1), "Team Lead dropdown should list "+teamID)
 			}
 
 			By("Choosing the second team")
-			Expect(page.Locator("input[name='context'][value='team:" + teamBID + "']").Check()).To(Succeed())
-			Expect(page.Locator("button[type='submit']:has-text('Continue')").Click()).To(Succeed())
+			chooseTeamContext(page, teamBID)
 
 			By("Landing on the Team Lead dashboard")
 			Eventually(func() string {

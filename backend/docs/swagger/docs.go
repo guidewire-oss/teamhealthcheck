@@ -4301,6 +4301,10 @@ const docTemplate = `{
         },
         "SelectContextRequest": {
             "properties": {
+                "role": {
+                    "description": "Role is optional and only an assertion: the server derives the role itself and rejects a mismatch.",
+                    "type": "string"
+                },
                 "teamId": {
                     "type": "string"
                 },

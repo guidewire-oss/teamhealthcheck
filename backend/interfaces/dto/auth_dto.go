@@ -79,10 +79,12 @@ type ContextsResponse struct {
 	Active   *ContextDTO  `json:"active,omitempty"`
 } //@name ContextsResponse
 
-// SelectContextRequest names the team to open. The role is never client-supplied.
+// SelectContextRequest names the team to open. Role is optional and only an
+// assertion: the server derives the role itself and rejects a mismatch.
 type SelectContextRequest struct {
 	Type   string `json:"type" binding:"required"`
 	TeamID string `json:"teamId"`
+	Role   string `json:"role"`
 } //@name SelectContextRequest
 
 // SelectContextResponse carries tokens bound to the chosen context. User.HierarchyLevel
