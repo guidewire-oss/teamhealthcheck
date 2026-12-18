@@ -31,7 +31,8 @@
     "react-hook-form": "^7.63.0",
     "recharts": "^3.2.1",
     "web-vitals": "^4.2.4",
-    "xlsx": "^0.18.5"
+    "xlsx": "^0.18.5",
+    "xlsx-js-style": "1.2.0"
   },
   "devDependencies": {
     "@testing-library/jest-dom": "^6.9.1",

@@ -844,3 +844,201 @@ describe('Team Lead dashboard tab settings', () => {
     expect(await screen.findByTestId('export-error')).toHaveTextContent('Nothing was downloaded');
   });
 });
+
+describe('Team Lead survey-type controls use the shared submissions', () => {
+  beforeEach(() => {
+    vi.setSystemTime(new Date(2026, 8, 22));
+    vi.mocked(getCurrentUser).mockReturnValue({
+      id: 'lead-1',
+      name: 'Taylor Lead',
+      hierarchyLevelId: 'level-4',
+      teamIds: ['team-1'],
+    });
+    getTeamInfoCached.mockResolvedValue(TEAM_INFO);
+    vi.mocked(getAssessmentPeriods).mockResolvedValue(['2026 H1', '2026 H2', '2024 H1']);
+    vi.mocked(authenticatedFetch).mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        responses: [
+          session('ind-h1', 'Only Individual', 'individual', '2026 H1', 1),
+          session('ind-h2', 'Later Individual', 'individual', '2026 H2', 1),
+          session('pw-h1', 'Only Workshop', 'post_workshop', '2026 H1', 3),
+          session('pw-old', 'Old Workshop', 'post_workshop', '2024 H1', 3),
+        ],
+      }),
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('keeps individual and post-workshop scores apart and does not fall back across types', async () => {
+    const user = userEvent.setup({ delay: null });
+    render(<DashboardPage />);
+
+    await waitFor(() => expect(screen.getByTestId('radar-dimension-averages')).toHaveTextContent('mission=1'));
+    expect(screen.getByTestId('radar-dimension-averages')).not.toHaveTextContent('mission=3');
+    await user.click(screen.getByTestId('survey-type-post-workshop'));
+    expect(screen.getByTestId('radar-dimension-averages')).toHaveTextContent('mission=3');
+    await user.click(screen.getByTestId('survey-type-individual'));
+    expect(screen.getByTestId('radar-dimension-averages')).toHaveTextContent('mission=1');
+
+    await user.click(screen.getByTestId('distribution-tab'));
+    await user.selectOptions(screen.getByTestId('period-filter'), '2026 H1');
+    expect(screen.getByText('1 resp.')).toBeInTheDocument();
+    expect(screen.getByText('1.0')).toBeInTheDocument();
+    expect(screen.queryByText('3.0')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('survey-type-post-workshop'));
+    expect(screen.getByText('3.0')).toBeInTheDocument();
+    expect(screen.queryByText('1.0')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('survey-type-individual'));
+    expect(screen.getByText('1.0')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('responses-tab'));
+    expect(screen.getByText('Later Individual')).toBeInTheDocument();
+    expect(screen.queryByText('Only Workshop')).not.toBeInTheDocument();
+    expect(screen.queryByText('Old Workshop')).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByTestId('period-filter'), '2026 H1');
+    expect(screen.getByText('Only Individual')).toBeInTheDocument();
+    expect(screen.queryByText('Later Individual')).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByTestId('period-filter'), '2024 H1');
+    expect(screen.queryByText('Old Workshop')).not.toBeInTheDocument();
+    expect(screen.queryByText('Only Individual')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('trends-tab'));
+    expect(screen.queryByTestId('survey-type-toggle')).not.toBeInTheDocument();
+    expect(screen.getByTestId('dimension-trend-mission')).toBeInTheDocument();
+    expect(screen.queryByText('No trend data available')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('trends-overview-btn'));
+    expect(screen.getByTestId('manager-period-bars')).toBeInTheDocument();
+    expect(screen.queryByText('No post-workshop trend data for this team')).not.toBeInTheDocument();
+    expect(screen.queryByText('Only Individual')).not.toBeInTheDocument();
+  });
+});
+
+describe('Team Lead dashboard access denied', () => {
+  const denied = "You do not have access to this team's submissions.";
+
+  beforeEach(() => {
+    vi.mocked(getCurrentUser).mockReturnValue({
+      id: 'lead-1',
+      name: 'Taylor Lead',
+      hierarchyLevelId: 'level-4',
+      teamIds: ['team-a', 'team-b'],
+    });
+    getTeamInfoCached.mockImplementation(async (id: string) => ({
+      id,
+      name: id === 'team-b' ? 'Beta Squad' : 'Alpha Squad',
+      cadence: 'half-yearly',
+      members: [],
+    }));
+    vi.mocked(getAssessmentPeriods).mockResolvedValue(['2026 H2']);
+  });
+
+  function absentEmptyCopy() {
+    expect(screen.queryByText('No health data available')).not.toBeInTheDocument();
+    expect(screen.queryByText('No distribution data available')).not.toBeInTheDocument();
+    expect(screen.queryByText('No individual responses available')).not.toBeInTheDocument();
+    expect(screen.queryByText('No trend data available')).not.toBeInTheDocument();
+    expect(screen.queryByText('No post-workshop trend data for this team')).not.toBeInTheDocument();
+  }
+
+  it('shows access denied for a 403 and does not present it as an empty dashboard', async () => {
+    vi.mocked(authenticatedFetch).mockImplementation((url: RequestInfo) => {
+      const target = String(url);
+      if (target.includes('/dashboard/individual-responses')) {
+        return Promise.resolve({ ok: false, status: 403, json: async () => ({}) });
+      }
+      if (target.includes('/action-items')) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ actionItems: [] }) });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+    });
+    const user = userEvent.setup({ delay: null });
+    render(<DashboardPage />);
+
+    expect(await screen.findByTestId('dashboard-error-banner')).toHaveTextContent(denied);
+    absentEmptyCopy();
+    await user.click(screen.getByTestId('distribution-tab'));
+    expect(screen.getByTestId('dashboard-error-banner')).toHaveTextContent(denied);
+    absentEmptyCopy();
+    await user.click(screen.getByTestId('responses-tab'));
+    absentEmptyCopy();
+    await user.click(screen.getByTestId('trends-tab'));
+    absentEmptyCopy();
+    expect(screen.queryByTestId('trends-overview-btn')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('actions-tab'));
+    expect(screen.getByTestId('dashboard-error-banner')).toHaveTextContent(denied);
+    expect(await screen.findByTestId('actions-tab-panel')).toBeInTheDocument();
+  });
+
+  it('drops the previous team when the next team is denied, ignores a late success, and restores access on return', async () => {
+    let releaseAlpha: () => void = () => {};
+    let alphaCalls = 0;
+    vi.mocked(authenticatedFetch).mockImplementation((url: RequestInfo) => {
+      const target = String(url);
+      if (target.includes('/dashboard/individual-responses') && target.includes('/teams/team-a/')) {
+        alphaCalls += 1;
+        if (alphaCalls === 1) {
+          return new Promise((resolve) => {
+            releaseAlpha = () => resolve({
+              ok: true,
+              status: 200,
+              json: async () => ({ responses: [session('alpha-late', 'Alpha Late', 'individual', '2026 H2', 1)] }),
+            });
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ responses: [session('alpha', 'Alpha Only', 'individual', '2026 H2', 1)] }),
+        });
+      }
+      if (target.includes('/dashboard/individual-responses') && target.includes('/teams/team-b/')) {
+        return Promise.resolve({ ok: false, status: 403, json: async () => ({}) });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ actionItems: [] }) });
+    });
+    const user = userEvent.setup({ delay: null });
+    render(<DashboardPage />);
+    await user.selectOptions(await screen.findByTestId('team-selector'), 'team-b');
+    expect(await screen.findByTestId('dashboard-error-banner')).toHaveTextContent(denied);
+    absentEmptyCopy();
+
+    releaseAlpha();
+    await waitFor(() => expect(screen.queryByText('Alpha Late')).not.toBeInTheDocument());
+    expect(screen.getByTestId('dashboard-error-banner')).toHaveTextContent(denied);
+
+    await user.selectOptions(screen.getByTestId('team-selector'), 'team-a');
+    await user.click(screen.getByTestId('responses-tab'));
+    expect(await screen.findByText('Alpha Only')).toBeInTheDocument();
+    expect(screen.queryByText('Alpha Late')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('dashboard-error-banner')).not.toBeInTheDocument();
+  });
+
+  it('keeps an authorized empty response and a 404 out of the access-denied state', async () => {
+    vi.mocked(authenticatedFetch).mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ responses: [] }),
+    });
+    render(<DashboardPage />);
+    expect(await screen.findByText('No health data available')).toBeInTheDocument();
+    expect(screen.queryByText(denied)).not.toBeInTheDocument();
+  });
+
+  it('does not describe a 404 or a server error as access denied', async () => {
+    vi.mocked(authenticatedFetch).mockResolvedValue({ ok: false, status: 404, json: async () => ({}) });
+    const { unmount } = render(<DashboardPage />);
+    expect(await screen.findByText('No health data available')).toBeInTheDocument();
+    expect(screen.queryByText(denied)).not.toBeInTheDocument();
+    unmount();
+
+    vi.mocked(authenticatedFetch).mockResolvedValue({ ok: false, status: 500, json: async () => ({}) });
+    render(<DashboardPage />);
+    expect(await screen.findByTestId('dashboard-error-banner')).toHaveTextContent('Unable to load dashboard data. Please refresh the page.');
+    expect(screen.queryByText(denied)).not.toBeInTheDocument();
+  });
+});

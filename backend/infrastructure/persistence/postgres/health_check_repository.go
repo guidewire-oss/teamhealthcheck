@@ -217,6 +217,7 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 				SELECT
 					t.id AS team_id,
 					t.name AS team_name,
+					t.health_check_enabled AS health_check_enabled,
 					COUNT(DISTINCT es.id) AS submission_count,
 					AVG(r.score) AS overall_health,
 					CASE WHEN EXISTS (
@@ -227,7 +228,7 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 				LEFT JOIN effective_sessions es ON t.id = es.team_id
 				LEFT JOIN health_check_responses r ON es.id = r.session_id
 				WHERE ts.user_id = $1
-				GROUP BY t.id, t.name
+				GROUP BY t.id, t.name, t.health_check_enabled
 			),
 			team_dimensions AS (
 				SELECT
@@ -242,6 +243,7 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 			SELECT
 				o.team_id,
 				o.team_name,
+				o.health_check_enabled,
 				o.submission_count,
 				o.overall_health,
 				o.post_workshop_status,
@@ -277,6 +279,7 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 				SELECT
 					t.id AS team_id,
 					t.name AS team_name,
+					t.health_check_enabled AS health_check_enabled,
 					COUNT(DISTINCT es.id) AS submission_count,
 					AVG(r.score) AS overall_health,
 					CASE WHEN EXISTS (
@@ -287,7 +290,7 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 				LEFT JOIN effective_sessions es ON t.id = es.team_id
 				LEFT JOIN health_check_responses r ON es.id = r.session_id
 				WHERE ts.user_id = $1
-				GROUP BY t.id, t.name
+				GROUP BY t.id, t.name, t.health_check_enabled
 			),
 			team_dimensions AS (
 				SELECT
@@ -302,6 +305,7 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 			SELECT
 				o.team_id,
 				o.team_name,
+				o.health_check_enabled,
 				o.submission_count,
 				o.overall_health,
 				o.post_workshop_status,
@@ -325,6 +329,7 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 
 	for rows.Next() {
 		var teamID, teamName string
+		var healthCheckEnabled bool
 		var submissionCount int
 		var overallHealth sql.NullFloat64
 		var postWorkshopStatus string
@@ -335,6 +340,7 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 		err := rows.Scan(
 			&teamID,
 			&teamName,
+			&healthCheckEnabled,
 			&submissionCount,
 			&overallHealth,
 			&postWorkshopStatus,
@@ -353,6 +359,7 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 			if overallHealth.Valid {
 				health = overallHealth.Float64
 			}
+			enabled := healthCheckEnabled
 			team = &healthcheck.TeamHealthSummary{
 				TeamID:             teamID,
 				TeamName:           teamName,
@@ -361,6 +368,7 @@ func (r *HealthCheckRepository) FindTeamHealthByManager(ctx context.Context, man
 				HasScore:           overallHealth.Valid,
 				Dimensions:         []healthcheck.DimensionSummary{},
 				PostWorkshopStatus: postWorkshopStatus,
+				HealthCheckEnabled: &enabled,
 			}
 			teamsMap[teamID] = team
 			teamOrder = append(teamOrder, teamID)
@@ -411,6 +419,7 @@ func (r *HealthCheckRepository) FindPostWorkshopTeamHealthByManager(ctx context.
 			SELECT
 				t.id AS team_id,
 				t.name AS team_name,
+				t.health_check_enabled AS health_check_enabled,
 				COUNT(DISTINCT pw.id) AS submission_count,
 				AVG(r.score) AS overall_health,
 				MAX(pw.updated_at) AS submitted_at
@@ -419,7 +428,7 @@ func (r *HealthCheckRepository) FindPostWorkshopTeamHealthByManager(ctx context.
 			LEFT JOIN post_workshop pw ON t.id = pw.team_id
 			LEFT JOIN health_check_responses r ON pw.id = r.session_id
 			WHERE ts.user_id = $1
-			GROUP BY t.id, t.name
+			GROUP BY t.id, t.name, t.health_check_enabled
 		),
 		team_dimensions AS (
 			SELECT
@@ -434,6 +443,7 @@ func (r *HealthCheckRepository) FindPostWorkshopTeamHealthByManager(ctx context.
 		SELECT
 			o.team_id,
 			o.team_name,
+			o.health_check_enabled,
 			o.submission_count,
 			o.overall_health,
 			o.submitted_at,
@@ -453,22 +463,25 @@ func (r *HealthCheckRepository) FindPostWorkshopTeamHealthByManager(ctx context.
 	teamOrder := []string{}
 	for rows.Next() {
 		var teamID, teamName string
+		var healthCheckEnabled bool
 		var submissionCount int
 		var overallHealth sql.NullFloat64
 		var submittedAt sql.NullTime
 		var dimensionID sql.NullString
 		var avgScore sql.NullFloat64
 		var responseCount sql.NullInt64
-		if err := rows.Scan(&teamID, &teamName, &submissionCount, &overallHealth, &submittedAt, &dimensionID, &avgScore, &responseCount); err != nil {
+		if err := rows.Scan(&teamID, &teamName, &healthCheckEnabled, &submissionCount, &overallHealth, &submittedAt, &dimensionID, &avgScore, &responseCount); err != nil {
 			return nil, fmt.Errorf("failed to scan post-workshop team health: %w", err)
 		}
 		team, exists := teamsMap[teamID]
 		if !exists {
+			enabled := healthCheckEnabled
 			team = &healthcheck.TeamHealthSummary{
-				TeamID:          teamID,
-				TeamName:        teamName,
-				SubmissionCount: submissionCount,
-				Dimensions:      []healthcheck.DimensionSummary{},
+				TeamID:             teamID,
+				TeamName:           teamName,
+				SubmissionCount:    submissionCount,
+				Dimensions:         []healthcheck.DimensionSummary{},
+				HealthCheckEnabled: &enabled,
 			}
 			if overallHealth.Valid {
 				team.OverallHealth = overallHealth.Float64

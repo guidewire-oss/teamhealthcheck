@@ -15,6 +15,7 @@ import {
   surveyTypeLabel,
   SurveyKind,
 } from '@/lib/dashboard/team-lead-metrics';
+import { applyAlternatingGroupFills, type GroupSpan, type TableBand } from '@/lib/dashboard/styled-workbook';
 
 export interface TeamLeadExportSettings {
   podName: string;
@@ -132,8 +133,11 @@ function distributionRows(submissions: DashboardSubmission[], settings: TeamLead
   return rows;
 }
 
-function responseRows(submissions: DashboardSubmission[], settings: TeamLeadExportSettings): (string | number | null)[][] {
-  const groups = individualPeriodGroups(submissions, settings.responsesPeriod);
+function responseRows(
+  submissions: DashboardSubmission[],
+  settings: TeamLeadExportSettings,
+): { rows: (string | number | null)[][]; memberGroups: GroupSpan[]; tables: TableBand[] } {
+  const periodGroups = individualPeriodGroups(submissions, settings.responsesPeriod);
   const scope = settings.responsesPeriod === ALL_PERIODS
     ? 'All periods'
     : periodScopeLabel(settings.responsesPeriod);
@@ -143,18 +147,26 @@ function responseRows(submissions: DashboardSubmission[], settings: TeamLeadExpo
     ['Scope', scope],
     [],
   ];
-  if (groups.length === 0) {
+  const memberGroups: GroupSpan[] = [];
+  const tables: TableBand[] = [];
+  if (periodGroups.length === 0) {
     rows.push(['No individual responses for this period']);
-    return rows;
+    return { rows, memberGroups, tables };
   }
-  const siblingPeriods = groups.map((group) => group.period);
-  for (const group of groups) {
+  const memberHeader = ['Member', 'Survey Type', 'Date', 'Dimension', 'Score', 'Score Label', 'Trend', 'Comment'];
+  const scoreColumn = memberHeader.indexOf('Score');
+  const siblingPeriods = periodGroups.map((group) => group.period);
+  for (const group of periodGroups) {
     rows.push([periodHeading(group.period, siblingPeriods)]);
-    rows.push(['Member', 'Survey Type', 'Date', 'Dimension', 'Score', 'Score Label', 'Trend', 'Comment']);
+    tables.push({ headerRow: rows.length, columns: memberHeader.length, scoreColumn });
+    rows.push(memberHeader);
     for (const submission of group.submissions) {
+      // Display names can repeat. The user id keeps those responses apart and is not exported.
+      const key = submission.userId ? `user:${submission.userId}` : `session:${submission.sessionId}`;
       for (const dimension of HEALTH_DIMENSIONS) {
         const response = submission.responses.find((item) => item.dimensionId === dimension.id);
         if (!response) continue;
+        memberGroups.push({ row: rows.length, columns: memberHeader.length, key });
         rows.push([
           submission.userName,
           'Individual',
@@ -177,7 +189,7 @@ function responseRows(submissions: DashboardSubmission[], settings: TeamLeadExpo
     }
     rows.push([]);
   }
-  return rows;
+  return { rows, memberGroups, tables };
 }
 
 function actionRows(actionItems: ActionItem[]): (string | number | null)[][] {
@@ -214,9 +226,13 @@ export function buildTeamLeadWorkbook(
   actionItems: ActionItem[],
   settings: TeamLeadExportSettings,
 ): XLSX.WorkBook {
+  const individual = responseRows(submissions, settings);
+  const individualSheet = sheetFromRows(individual.rows);
+  applyAlternatingGroupFills(individualSheet, individual.memberGroups, individual.tables);
+
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, sheetFromRows(summaryRows(submissions, settings)), 'Summary');
-  XLSX.utils.book_append_sheet(workbook, sheetFromRows(responseRows(submissions, settings)), 'Individual Responses');
+  XLSX.utils.book_append_sheet(workbook, individualSheet, 'Individual Responses');
   XLSX.utils.book_append_sheet(workbook, sheetFromRows(distributionRows(submissions, settings)), 'Distribution');
   XLSX.utils.book_append_sheet(workbook, sheetFromRows(actionRows(actionItems)), 'Action Items');
   return workbook;

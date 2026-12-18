@@ -3,12 +3,14 @@ import {
   allEvaluatedPeriods,
   completedSubmissionCount,
   contributingHealthAverage,
+  countOptedInTeams,
   dimensionTrendSeries,
   groupedTrendBars,
   healthPercentage,
   ManagerSummaryTeam,
   orderedPostWorkshopResults,
   recentActivity,
+  summaryActivityTeams,
   TREND_POSITION_COLORS,
 } from '@/lib/dashboard/manager-summary';
 
@@ -188,5 +190,52 @@ describe('post-workshop trend window', () => {
     const window = groupedTrendBars([score('2026 H1', 2), { period: 'not-a-period', scores: { mission: 3 } }]);
     expect(window.legend.map((item) => item.period)).toEqual(['2026 H1']);
     expect(window.skippedUnparsed).toEqual(['not-a-period']);
+  });
+});
+
+describe('summaryActivityTeams', () => {
+  it('lists every distinct matching team, including teams with no submission', () => {
+    const teams = [
+      team({ teamId: 'cedar', teamName: 'Cedar', healthCheckEnabled: true, hasScore: true, overallHealth: 3, submissionCount: 1, submittedAt: '2026-02-01T00:00:00Z' }),
+      team({ teamId: 'maple', teamName: 'Maple', healthCheckEnabled: true, hasScore: false, submissionCount: 0 }),
+      team({ teamId: 'cedar', teamName: 'Cedar duplicate', healthCheckEnabled: true, hasScore: true, overallHealth: 3, submissionCount: 1 }),
+      team({ teamId: 'birch', teamName: 'Birch', healthCheckEnabled: false, hasScore: true, overallHealth: 1, submissionCount: 1, submittedAt: '2026-03-01T00:00:00Z' }),
+    ];
+    const original = teams.map((entry) => entry.teamId);
+    expect(summaryActivityTeams(teams, 'all')?.map((entry) => entry.teamId)).toEqual(['birch', 'cedar', 'maple']);
+    expect(summaryActivityTeams(teams, 'optedIn')?.map((entry) => entry.teamId)).toEqual(['cedar', 'maple']);
+    expect(recentActivity([...teams]).map((entry) => entry.teamId)).toEqual(['birch', 'cedar', 'cedar']);
+    expect(teams.map((entry) => entry.teamId)).toEqual(original);
+  });
+
+  it('returns null instead of a partial opted-in list when a flag is missing', () => {
+    const teams = [
+      team({ teamId: 'cedar', teamName: 'Cedar', healthCheckEnabled: true }),
+      team({ teamId: 'birch', teamName: 'Birch' }),
+    ];
+    expect(summaryActivityTeams(teams, 'optedIn')).toBeNull();
+    expect(summaryActivityTeams(teams, 'all')?.map((entry) => entry.teamId)).toEqual(['birch', 'cedar']);
+  });
+});
+
+describe('countOptedInTeams', () => {
+  it('counts distinct explicitly opted-in teams, including teams with no score', () => {
+    const teams = [
+      team({ teamId: 'cedar', teamName: 'Cedar', healthCheckEnabled: true, hasScore: true, overallHealth: 3, submissionCount: 1 }),
+      team({ teamId: 'maple', teamName: 'Maple', healthCheckEnabled: true, hasScore: false, submissionCount: 1 }),
+      team({ teamId: 'cedar', teamName: 'Cedar', healthCheckEnabled: true, hasScore: true, overallHealth: 3, submissionCount: 1 }),
+      team({ teamId: 'birch', teamName: 'Birch', healthCheckEnabled: false, hasScore: true, overallHealth: 1, submissionCount: 1 }),
+    ];
+    expect(countOptedInTeams(teams)).toBe(2);
+  });
+
+  it('returns null when any team omits the opt-in flag', () => {
+    expect(countOptedInTeams([
+      team({ teamId: 'cedar', teamName: 'Cedar', healthCheckEnabled: true }),
+      team({ teamId: 'birch', teamName: 'Birch' }),
+    ])).toBeNull();
+    expect(countOptedInTeams([
+      team({ teamId: 'birch', teamName: 'Birch', healthCheckEnabled: null }),
+    ])).toBeNull();
   });
 });

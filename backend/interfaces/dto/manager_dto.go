@@ -10,6 +10,10 @@ type TeamHealthSummary struct {
 	SubmissionCount    int                `json:"submissionCount"`
 	Dimensions         []DimensionSummary `json:"dimensions"`
 	PostWorkshopStatus string             `json:"postWorkshopStatus,omitempty"`
+	// HealthCheckEnabled is the team's current health-check opt-in
+	// (teams.health_check_enabled). Nil means this response did not supply it.
+	// Callers must not treat that as opted out. It does not depend on submissions.
+	HealthCheckEnabled *bool `json:"healthCheckEnabled"`
 } //@name TeamHealthSummary
 
 // DimensionSummary represents aggregated health for a single dimension
@@ -50,13 +54,34 @@ type DuplicateWorkshop struct {
 
 // ManagerRadarResponse represents aggregated radar chart data for manager.
 // CompletedPeriods and DuplicateWorkshops are set only for the post-workshop scope.
+// The array fields are always present. A period with no completed workshops is
+// "dimensions": [], "completedPeriods": [], and "duplicateWorkshops": [], never null or omitted.
 type ManagerRadarResponse struct {
 	ManagerID          string              `json:"managerId"`
 	Dimensions         []DimensionSummary  `json:"dimensions"`
 	AssessmentPeriod   string              `json:"assessmentPeriod,omitempty"`
-	CompletedPeriods   []RadarPeriodGroup  `json:"completedPeriods,omitempty"`
-	DuplicateWorkshops []DuplicateWorkshop `json:"duplicateWorkshops,omitempty"`
+	CompletedPeriods   []RadarPeriodGroup  `json:"completedPeriods"`
+	DuplicateWorkshops []DuplicateWorkshop `json:"duplicateWorkshops"`
 } //@name ManagerRadarResponse
+
+// EmptyRadarArrays replaces nil slices so encoding/json writes [] rather than null.
+func (r ManagerRadarResponse) EmptyRadarArrays() ManagerRadarResponse {
+	if r.Dimensions == nil {
+		r.Dimensions = []DimensionSummary{}
+	}
+	if r.CompletedPeriods == nil {
+		r.CompletedPeriods = []RadarPeriodGroup{}
+	}
+	for i := range r.CompletedPeriods {
+		if r.CompletedPeriods[i].Pods == nil {
+			r.CompletedPeriods[i].Pods = []RadarCompletedPod{}
+		}
+	}
+	if r.DuplicateWorkshops == nil {
+		r.DuplicateWorkshops = []DuplicateWorkshop{}
+	}
+	return r
+}
 
 // ManagerTrendsResponse represents trend data for manager's teams
 type ManagerTrendsResponse struct {

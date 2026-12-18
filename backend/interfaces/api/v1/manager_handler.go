@@ -30,7 +30,7 @@ func NewManagerHandler(healthCheckRepo healthcheck.Repository, trendsService *tr
 // GetManagerTeamsHealth handles GET /api/v1/managers/:managerId/teams/health
 //
 // @Summary Get team health for manager
-// @Description Returns a health summary for every team supervised by the given manager, optionally narrowed to one assessment period via a query parameter. Each team summary includes its submission count, overall health score, per-dimension averages with response counts, and post-workshop survey status. Access requires a manager-or-above role; the caller may view their own data, and callers with a director-or-above role (level-2 or level-1) may also view any other manager's data.
+// @Description Returns a health summary for every team supervised by the given manager, optionally narrowed to one assessment period via a query parameter. Each team summary includes its submission count, overall health score, per-dimension averages with response counts, post-workshop survey status, and current health-check opt-in (healthCheckEnabled). Opt-in is the team's health_check_enabled flag and does not change with the assessment period or survey scope. A null flag means opt-in was not supplied. Access requires a manager-or-above role; the caller may view their own data, and callers with a director-or-above role (level-2 or level-1) may also view any other manager's data.
 // @Tags Managers
 // @Produce json
 // @Param managerId path string true "Manager ID"
@@ -90,6 +90,7 @@ func (h *ManagerHandler) GetManagerTeamsHealth(c *gin.Context) {
 			SubmittedAt:        summary.SubmittedAt,
 			Dimensions:         dimensions,
 			PostWorkshopStatus: summary.PostWorkshopStatus,
+			HealthCheckEnabled: summary.HealthCheckEnabled,
 		}
 	}
 
@@ -165,7 +166,7 @@ func (h *ManagerHandler) GetManagerAggregatedRadar(c *gin.Context) {
 		AssessmentPeriod: assessmentPeriod,
 	}
 
-	dto.RespondSuccess(c, http.StatusOK, response)
+	dto.RespondSuccess(c, http.StatusOK, response.EmptyRadarArrays())
 }
 
 func postWorkshopRadarResponse(managerID, assessmentPeriod string, radar healthcheck.PostWorkshopRadar) dto.ManagerRadarResponse {
@@ -200,7 +201,7 @@ func postWorkshopRadarResponse(managerID, assessmentPeriod string, radar healthc
 		AssessmentPeriod:   assessmentPeriod,
 		CompletedPeriods:   periods,
 		DuplicateWorkshops: duplicates,
-	}
+	}.EmptyRadarArrays()
 }
 
 // GetManagerTrends handles GET /api/v1/managers/:managerId/dashboard/trends

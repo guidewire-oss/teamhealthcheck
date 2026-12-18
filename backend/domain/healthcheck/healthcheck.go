@@ -42,6 +42,10 @@ type TeamHealthSummary struct {
 	SubmittedAt        string             `json:"submittedAt,omitempty"`
 	Dimensions         []DimensionSummary `json:"dimensions"`
 	PostWorkshopStatus string             `json:"postWorkshopStatus,omitempty"`
+	// HealthCheckEnabled is the team's current health-check opt-in
+	// (teams.health_check_enabled). Nil means this response did not supply it.
+	// Callers must not treat that as opted out. It does not depend on submissions.
+	HealthCheckEnabled *bool `json:"healthCheckEnabled"`
 }
 
 // TeamSubmissionStatus represents the submission status of a team for an assessment period

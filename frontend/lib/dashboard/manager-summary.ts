@@ -16,6 +16,8 @@ export interface ManagerSummaryTeam {
   hasScore: boolean;
   submittedAt?: string | null;
   dimensions: ManagerSummaryDimension[];
+  /** Current health-check opt-in. Null or omitted means the payload did not say. */
+  healthCheckEnabled?: boolean | null;
 }
 
 /** Overview bar colours by displayed position: oldest first, then the next three. */
@@ -40,6 +42,24 @@ export function contributingHealthAverage(teams: ManagerSummaryTeam[]): number |
   const scores = teams.filter((team) => team.hasScore && team.overallHealth != null).map((team) => team.overallHealth as number);
   if (scores.length === 0) return null;
   return scores.reduce((sum, score) => sum + score, 0) / scores.length;
+}
+
+export function optInStatusKnown(teams: readonly { healthCheckEnabled?: boolean | null }[]): boolean {
+  return teams.every((team) => typeof team.healthCheckEnabled === 'boolean');
+}
+
+/**
+ * Distinct teams whose current health-check opt-in is explicitly true.
+ * Returns null when any team lacks an explicit boolean, so a missing flag
+ * is not counted as opted out.
+ */
+export function countOptedInTeams(teams: readonly { teamId: string; healthCheckEnabled?: boolean | null }[]): number | null {
+  if (!optInStatusKnown(teams)) return null;
+  const ids = new Set<string>();
+  for (const team of teams) {
+    if (team.healthCheckEnabled === true) ids.add(team.teamId);
+  }
+  return ids.size;
 }
 
 /** Completed post-workshop sessions. Each session counts once, not once per dimension. */
@@ -84,19 +104,46 @@ export function orderedPostWorkshopResults<T extends {
   return [...teams].sort(comparePostWorkshopResults);
 }
 
+function byRecentSubmission(a: ManagerSummaryTeam, b: ManagerSummaryTeam): number {
+  const aTime = a.submittedAt ? Date.parse(a.submittedAt) : Number.NaN;
+  const bTime = b.submittedAt ? Date.parse(b.submittedAt) : Number.NaN;
+  const aKnown = !Number.isNaN(aTime);
+  const bKnown = !Number.isNaN(bTime);
+  if (aKnown && bKnown && aTime !== bTime) return bTime - aTime;
+  if (aKnown !== bKnown) return aKnown ? -1 : 1;
+  const byName = a.teamName.localeCompare(b.teamName);
+  if (byName !== 0) return byName;
+  return a.teamId.localeCompare(b.teamId);
+}
+
 /** One entry per team that has at least one completed post-workshop submission, newest timestamp first. */
 export function recentActivity(teams: ManagerSummaryTeam[]): ManagerSummaryTeam[] {
-  return teams
-    .filter((team) => team.submissionCount > 0)
-    .sort((a, b) => {
-      const aTime = a.submittedAt ? Date.parse(a.submittedAt) : Number.NaN;
-      const bTime = b.submittedAt ? Date.parse(b.submittedAt) : Number.NaN;
-      const aKnown = !Number.isNaN(aTime);
-      const bKnown = !Number.isNaN(bTime);
-      if (aKnown && bKnown && aTime !== bTime) return bTime - aTime;
-      if (aKnown !== bKnown) return aKnown ? -1 : 1;
-      return a.teamName.localeCompare(b.teamName);
-    });
+  return teams.filter((team) => team.submissionCount > 0).sort(byRecentSubmission);
+}
+
+export type SummaryActivityScope = 'all' | 'optedIn';
+
+/**
+ * Every distinct team for a selected Summary activity scope.
+ * Returns null when Active Teams cannot be established because opt-in is missing.
+ * The input array is not reordered.
+ */
+export function summaryActivityTeams(
+  teams: readonly ManagerSummaryTeam[],
+  scope: SummaryActivityScope,
+): ManagerSummaryTeam[] | null {
+  const unique: ManagerSummaryTeam[] = [];
+  const seen = new Set<string>();
+  for (const team of teams) {
+    if (seen.has(team.teamId)) continue;
+    seen.add(team.teamId);
+    unique.push(team);
+  }
+  if (scope === 'optedIn' && !optInStatusKnown(unique)) return null;
+  const matched = scope === 'optedIn'
+    ? unique.filter((team) => team.healthCheckEnabled === true)
+    : unique;
+  return [...matched].sort(byRecentSubmission);
 }
 
 function periodOrder(a: string, b: string): number {

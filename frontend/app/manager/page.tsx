@@ -10,14 +10,17 @@ import { getAssessmentPeriods } from '@/lib/api/health-checks';
 import { formatScore } from '@/lib/format';
 import { formatPeriodLabel, describePeriodOptions } from '@/lib/assessment-period';
 import { currentHalfYear, dashboardPeriodOptions } from '@/lib/dashboard/team-lead-metrics';
+import { scoreBandBadgeClass, scoreBandTextClass } from '@/lib/dashboard/score-band-style';
 import {
   completedSubmissionCount,
   contributingHealthAverage,
+  countOptedInTeams,
   dimensionTrendSeries,
   healthPercentage,
   ManagerSummaryTeam,
   orderedPostWorkshopResults,
-  recentActivity,
+  summaryActivityTeams,
+  SummaryActivityScope,
   TrendPeriodScores,
 } from '@/lib/dashboard/manager-summary';
 import { buildManagerWorkbook, ManagerActionExport } from '@/lib/dashboard/manager-export';
@@ -32,7 +35,8 @@ import ManagerActionSummary from '@/components/ManagerActionSummary';
 import { listPodActionItems, ActionItem } from '@/lib/api/action-items';
 import { useManagerActionSummary } from '@/lib/useManagerActionSummary';
 import PodActionBoard from '@/components/PodActionBoard';
-import * as XLSX from 'xlsx';
+import { downloadStyledWorkbook } from '@/lib/dashboard/styled-workbook';
+import ComparisonTeamSelect from '@/components/dashboard/ComparisonTeamSelect';
 import DocsLink from '@/components/DocsLink';
 
 // Types matching backend API response
@@ -51,6 +55,8 @@ interface TeamHealthSummary {
   postWorkshopStatus?: string;
   hasScore?: boolean;
   submittedAt?: string;
+  // Current health-check opt-in. Null or omitted is not opted out.
+  healthCheckEnabled?: boolean | null;
 }
 
 interface ManagerDashboardResponse {
@@ -76,6 +82,30 @@ interface Subordinate {
 
 type TabView = 'teams' | 'hierarchy' | 'summary' | 'comparison' | 'radar' | 'trends' | 'actions';
 
+function optInStatusLabel(enabled: boolean | null | undefined): string {
+  if (enabled === true) return 'Opted in';
+  if (enabled === false) return 'Opted out';
+  return 'Opt-in unknown';
+}
+
+function optInChipClass(enabled: boolean | null | undefined): string {
+  if (enabled === true) return 'bg-green-100 text-green-800';
+  if (enabled === false) return 'bg-red-100 text-red-800';
+  return 'bg-gray-100 text-gray-700';
+}
+
+function collectSupervisedNames(groups: ReadonlyArray<ReadonlyArray<{ teamId: string; teamName: string }>>): string[] {
+  const byId = new Map<string, string>();
+  for (const group of groups) {
+    for (const team of group) {
+      if (team.teamId && !byId.has(team.teamId)) byId.set(team.teamId, team.teamName);
+    }
+  }
+  return [...byId.entries()]
+    .sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0]))
+    .map(([, name]) => name);
+}
+
 const LEVEL_STYLES: Record<string, { border: string; icon: string; label: string }> = {
   'level-1': { border: 'border-purple-500', icon: 'text-purple-600', label: 'VP' },
   'level-2': { border: 'border-blue-500', icon: 'text-blue-600', label: 'Director' },
@@ -89,17 +119,24 @@ function HierarchyNode({
   childrenByParent,
   teamsByIdMap,
   depth,
+  supervisedTeamNames,
 }: {
   person: { id: string; name: string; hierarchyLevelId: string; username: string; teamIds: string[] };
   childrenByParent: Map<string, Subordinate[]>;
-  teamsByIdMap: Map<string, TeamHealthSummary>;
+  teamsByIdMap: Map<string, { teamName: string }>;
   depth: number;
+  supervisedTeamNames?: string[];
 }) {
   const style = LEVEL_STYLES[person.hierarchyLevelId] || LEVEL_STYLES['level-5'];
   const directReports = childrenByParent.get(person.id) || [];
-  const personTeams = (person.teamIds || [])
-    .map((tid) => teamsByIdMap.get(tid))
-    .filter((t): t is TeamHealthSummary => !!t);
+  const seenMemberships = new Set<string>();
+  const membershipNames: string[] = [];
+  for (const teamId of person.teamIds || []) {
+    const name = teamsByIdMap.get(teamId)?.teamName;
+    if (!name || seenMemberships.has(teamId)) continue;
+    seenMemberships.add(teamId);
+    membershipNames.push(name);
+  }
 
   return (
     <div data-testid={`org-node-${person.id}`} className={`border-l-4 ${style.border} pl-4 py-2`}>
@@ -112,9 +149,14 @@ function HierarchyNode({
               {style.label}
             </span>
           </div>
-          {personTeams.length > 0 && (
-            <div className="text-xs text-gray-500 mt-0.5">
-              {personTeams.map((t) => t.teamName).join(', ')}
+          {supervisedTeamNames && supervisedTeamNames.length > 0 && (
+            <div data-testid="supervised-teams" className="text-xs text-gray-500 mt-0.5">
+              Supervised teams: {supervisedTeamNames.join(', ')}
+            </div>
+          )}
+          {membershipNames.length > 0 && (
+            <div data-testid="member-teams" className="text-xs text-gray-500 mt-0.5">
+              {membershipNames.join(', ')}
             </div>
           )}
         </div>
@@ -159,6 +201,7 @@ export default function ManagerPage() {
   const [assessmentPeriodOptions, setAssessmentPeriodOptions] = useState<string[]>([]);
   const [expandedTeam, setExpandedTeam] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabView>('teams');
+  const [activityScope, setActivityScope] = useState<SummaryActivityScope>('all');
   const [selectedTeamsForComparison, setSelectedTeamsForComparison] = useState<string[]>([]);
 
   // Subordinate tree state
@@ -181,12 +224,25 @@ export default function ManagerPage() {
   }, [subordinates]);
 
   const teamsByIdMap = useMemo(() => {
-    const map = new Map<string, TeamHealthSummary>();
-    for (const team of dashboardData?.teams || []) {
-      map.set(team.teamId, team);
+    const map = new Map<string, { teamName: string }>();
+    for (const team of dashboardData?.teams || []) map.set(team.teamId, { teamName: team.teamName });
+    for (const team of workshopData?.teams || []) {
+      if (!map.has(team.teamId)) map.set(team.teamId, { teamName: team.teamName });
+    }
+    for (const team of summaryTeams || []) {
+      if (!map.has(team.teamId)) map.set(team.teamId, { teamName: team.teamName });
     }
     return map;
-  }, [dashboardData?.teams]);
+  }, [dashboardData?.teams, workshopData?.teams, summaryTeams]);
+
+  const rootSupervisedTeamNames = useMemo(
+    () => collectSupervisedNames([
+      dashboardData?.teams || [],
+      workshopData?.teams || [],
+      summaryTeams || [],
+    ]),
+    [dashboardData?.teams, workshopData?.teams, summaryTeams],
+  );
 
   // Radar and Trends data states
   const [radarData, setRadarData] = useState<RadarData[]>([]);
@@ -296,6 +352,7 @@ export default function ManagerPage() {
     hasScore: Boolean(team.hasScore),
     submittedAt: team.submittedAt ?? null,
     dimensions: team.dimensions || [],
+    healthCheckEnabled: typeof team.healthCheckEnabled === 'boolean' ? team.healthCheckEnabled : null,
   });
 
   const fetchWorkshopData = async (managerId: string, assessmentPeriod: string) => {
@@ -481,13 +538,7 @@ export default function ManagerPage() {
     router.push('/login');
   };
 
-  // Calculate health score color and percentage
-  const getHealthColor = (score: number) => {
-    const percentage = (score / 3) * 100;
-    if (percentage >= 66) return 'bg-green-100 text-green-800 border-green-300';
-    if (percentage >= 33) return 'bg-yellow-100 text-yellow-800 border-yellow-300';
-    return 'bg-red-100 text-red-800 border-red-300';
-  };
+  const getHealthColor = (score: number) => scoreBandBadgeClass(score);
 
   const formatHealthScore = (score: number) => {
     return formatScore(score);
@@ -513,7 +564,7 @@ export default function ManagerPage() {
       }));
       const workbook = buildManagerWorkbook(teams, period, actionGroups.flat());
       const periodLabel = formatPeriodLabel(period).replace(/\s+/g, '-').toLowerCase();
-      XLSX.writeFile(workbook, `health-check-manager-${periodLabel}.xlsx`);
+      downloadStyledWorkbook(workbook, `health-check-manager-${periodLabel}.xlsx`);
     } catch (err) {
       console.error('Export failed:', err);
       setExportError('Export failed before the workbook was created. Nothing was downloaded.');
@@ -570,7 +621,7 @@ export default function ManagerPage() {
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-xl font-semibold text-gray-900">Team Health Overview</h2>
           <div className="flex flex-wrap items-center justify-end gap-3">
-            {activeTab === 'summary' && dashboardData && dashboardData.teams.length > 0 && (
+            {dashboardData && dashboardData.teams.length > 0 && (
               <button
                 data-testid="export-excel-btn"
                 onClick={handleExportToExcel}
@@ -588,7 +639,7 @@ export default function ManagerPage() {
         <div data-testid="score-band-legend" className="mb-6 flex w-full flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs font-medium">
           <div className="flex min-w-0 flex-wrap items-center gap-3">
             <span className="text-gray-500 font-semibold">Score bands:</span>
-            <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800">2.7 – 3.0 Excellent</span>
+            <span className="px-2.5 py-1 rounded-full bg-emerald-200 text-emerald-800">2.7 – 3.0 Excellent</span>
             <span className="px-2.5 py-1 rounded-full bg-green-100 text-green-800">2.3 – 2.6 Good</span>
             <span className="px-2.5 py-1 rounded-full bg-yellow-100 text-yellow-800">1.7 – 2.2 Fair</span>
             <span className="px-2.5 py-1 rounded-full bg-red-100 text-red-800">1.0 – 1.6 Poor</span>
@@ -789,7 +840,7 @@ export default function ManagerPage() {
                       </ResponsiveContainer>
                     </div>
                   ) : (
-                    <p data-testid="radar-empty" className="text-gray-500 text-center py-12">No completed post-workshop scores for this period</p>
+                    <p data-testid="radar-empty" className="text-gray-500 text-center py-12">No completed post-workshop results are available for the selected period yet.</p>
                   )}
                   {radarDuplicates.length > 0 && (
                     <p data-testid="radar-duplicate-warning" className="mt-3 text-xs text-amber-700">
@@ -1093,6 +1144,7 @@ export default function ManagerPage() {
                     person={{ id: user.id, name: user.name, hierarchyLevelId: user.hierarchyLevelId || user.hierarchyLevel || 'level-3', username: user.username, teamIds: user.teamIds || [] }}
                     childrenByParent={childrenByParent}
                     teamsByIdMap={teamsByIdMap}
+                    supervisedTeamNames={rootSupervisedTeamNames}
                     depth={0}
                   />
                 )}
@@ -1125,23 +1177,47 @@ export default function ManagerPage() {
                     const average = contributingHealthAverage(summaryTeams);
                     const percentage = healthPercentage(average);
                     const submissions = completedSubmissionCount(summaryTeams);
+                    const activeTeamCount = countOptedInTeams(summaryTeams);
                     return (
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                        <div data-testid="overall-health-score" className="text-center p-6 bg-gradient-to-br from-indigo-50 to-indigo-100 rounded-lg">
+                      <div data-testid="overall-health-metrics" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6">
+                        <div data-testid="overall-health-score" className="text-center p-6 min-w-0 bg-gradient-to-br from-indigo-50 to-indigo-100 rounded-lg">
                           <div className="text-sm text-indigo-700 font-medium mb-2">Overall Health Score</div>
-                          <div className={`text-5xl font-bold mb-2 ${average == null ? 'text-gray-400' : getHealthColor(average).replace('bg-', 'text-').replace('-100', '-600')}`}>
+                          <div className={`text-5xl font-bold mb-2 ${average == null ? 'text-gray-400' : scoreBandTextClass(average)}`}>
                             {average == null ? 'N/A' : formatHealthScore(average)}
                           </div>
                           <div className="text-sm text-indigo-600">
                             {percentage == null ? 'No post-workshop data for this period' : `${percentage.toFixed(0)}% health`}
                           </div>
                         </div>
-                        <div data-testid="total-teams" className="text-center p-6 bg-gradient-to-br from-blue-50 to-blue-100 rounded-lg">
+                        <button
+                          type="button"
+                          data-testid="total-teams"
+                          aria-pressed={activityScope === 'all'}
+                          onClick={() => setActivityScope('all')}
+                          className={`text-center p-6 min-w-0 w-full bg-gradient-to-br from-blue-50 to-blue-100 rounded-lg cursor-pointer transition-shadow hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 ${
+                            activityScope === 'all' ? 'ring-2 ring-blue-500' : ''
+                          }`}
+                        >
                           <div className="text-sm text-blue-700 font-medium mb-2">Total Teams</div>
-                          <div className="text-5xl font-bold text-blue-600 mb-2">{summaryTotalTeams}</div>
-                          <div className="text-sm text-blue-600">Active teams</div>
-                        </div>
-                        <div data-testid="total-submissions" className="text-center p-6 bg-gradient-to-br from-purple-50 to-purple-100 rounded-lg">
+                          <div data-testid="total-teams-count" className="text-5xl font-bold text-blue-600 mb-2">{summaryTotalTeams}</div>
+                          <span className="sr-only">Show scores for all teams</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="active-teams"
+                          aria-pressed={activityScope === 'optedIn'}
+                          onClick={() => setActivityScope('optedIn')}
+                          className={`text-center p-6 min-w-0 w-full bg-gradient-to-br from-blue-50 to-blue-100 rounded-lg cursor-pointer transition-shadow hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 ${
+                            activityScope === 'optedIn' ? 'ring-2 ring-blue-500' : ''
+                          }`}
+                        >
+                          <div className="text-sm text-blue-700 font-medium mb-2">Active Teams</div>
+                          <div data-testid="active-teams-count" className="text-5xl font-bold text-blue-600 mb-2">
+                            {activeTeamCount === null ? 'N/A' : activeTeamCount}
+                          </div>
+                          <div className="text-sm text-blue-600">Click to view scores for opted-in teams</div>
+                        </button>
+                        <div data-testid="total-submissions" className="text-center p-6 min-w-0 bg-gradient-to-br from-purple-50 to-purple-100 rounded-lg">
                           <div className="text-sm text-purple-700 font-medium mb-2">Total Submissions</div>
                           <div className="text-5xl font-bold text-purple-600 mb-2">{submissions}</div>
                           <div className="text-sm text-purple-600">Completed post-workshop submissions</div>
@@ -1150,37 +1226,66 @@ export default function ManagerPage() {
                     );
                   })()}
                 </div>
-                <div data-testid="recent-activity" className="bg-white rounded-xl shadow-sm border p-6">
-                  <h3 className="text-xl font-semibold text-gray-900 mb-4">Recent Activity</h3>
-                  {recentActivity(summaryTeams).length > 0 ? (
-                    <div
-                      tabIndex={0}
-                      role="region"
-                      aria-label="Recent post-workshop activity"
-                      className="max-h-80 space-y-3 overflow-y-scroll overscroll-contain pr-1 [scrollbar-gutter:stable] [scrollbar-width:thin] [scrollbar-color:#64748b_#e2e8f0] [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-slate-200 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-500"
-                    >
-                      {recentActivity(summaryTeams).map((team) => (
-                        <div key={team.teamId} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg border">
-                          <div className="flex items-center gap-3">
-                            <Users className="w-5 h-5 text-gray-600" />
-                            <div>
-                              <div className="font-medium text-gray-900">{team.teamName}</div>
-                              <div className="text-sm text-gray-600">
-                                {team.submissionCount} post-workshop submission{team.submissionCount !== 1 ? 's' : ''}
+                <div data-testid="recent-activity" aria-label="Recent post-workshop activity" className="bg-white rounded-xl shadow-sm border p-6">
+                  {(() => {
+                    const activityRows = summaryActivityTeams(summaryTeams, activityScope);
+                    if (activityRows === null) {
+                      return (
+                        <div data-testid="opt-in-unavailable" className="text-center py-8 text-gray-600">
+                          <p>Health check opt-in status is unavailable, so opted-in teams cannot be listed.</p>
+                        </div>
+                      );
+                    }
+                    if (activityRows.length === 0) {
+                      return (
+                        <div className="text-center py-8 text-gray-500">
+                          <p data-testid={activityScope === 'optedIn' ? 'opted-in-empty' : undefined}>
+                            {activityScope === 'optedIn'
+                              ? 'No teams are opted in'
+                              : 'No completed post-workshop evaluations for this period'}
+                          </p>
+                        </div>
+                      );
+                    }
+                    return (
+                      <div
+                        tabIndex={0}
+                        role="region"
+                        aria-label="Recent post-workshop activity"
+                        data-testid="activity-list"
+                        className="max-h-80 space-y-3 overflow-y-scroll overscroll-contain pr-1 [scrollbar-gutter:stable] [scrollbar-width:thin] [scrollbar-color:#64748b_#e2e8f0] [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-slate-200 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-500"
+                      >
+                        {activityRows.map((team) => (
+                          <div key={team.teamId} data-testid="activity-row" className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 p-3 bg-gray-50 rounded-lg border">
+                            <div className="flex min-w-0 flex-1 items-center gap-3">
+                              <Users className="w-5 h-5 shrink-0 text-gray-600" />
+                              <div className="min-w-0">
+                                <div className="font-medium text-gray-900 break-words">{team.teamName}</div>
                               </div>
                             </div>
+                            <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
+                              <span
+                                data-testid="activity-opt-in"
+                                className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${optInChipClass(team.healthCheckEnabled)}`}
+                              >
+                                {optInStatusLabel(team.healthCheckEnabled)}
+                              </span>
+                              {team.hasScore && team.overallHealth != null ? (
+                                <div className={`px-4 py-2 rounded-lg font-bold ${getHealthColor(team.overallHealth)}`} data-testid="activity-score">
+                                  {formatHealthScore(team.overallHealth)}
+                                </div>
+                              ) : (
+                                <div className="text-right" data-testid="activity-score">
+                                  <div className="px-4 py-2 rounded-lg font-bold bg-gray-100 text-gray-500">N/A</div>
+                                  <div className="text-xs text-gray-500 mt-1">No data</div>
+                                </div>
+                              )}
+                            </div>
                           </div>
-                          <div className={`px-4 py-2 rounded-lg font-bold ${team.hasScore && team.overallHealth != null ? getHealthColor(team.overallHealth) : 'bg-gray-100 text-gray-500'}`}>
-                            {team.hasScore && team.overallHealth != null ? formatHealthScore(team.overallHealth) : 'N/A'}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="text-center py-8 text-gray-500">
-                      <p>No completed post-workshop evaluations for this period</p>
-                    </div>
-                  )}
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
               </>
             )}
@@ -1190,32 +1295,13 @@ export default function ManagerPage() {
         {/* Comparison Tab */}
         {!loading && !error && activeTab === 'comparison' && dashboardData && (
           <div className="bg-white rounded-xl shadow-sm border p-6">
-            <h3 className="text-xl font-semibold text-gray-900 mb-4">Team Comparison</h3>
-
-            {/* Team Selector */}
+            <h3 className="text-xl font-semibold text-gray-900 mb-4">Select teams to compare</h3>
             <div className="mb-6">
-              <label htmlFor="team-selector" className="block text-sm font-medium text-gray-700 mb-2">
-                Select teams to compare:
-              </label>
-              <select
-                id="team-selector"
-                data-testid="team-selector"
-                multiple
-                value={selectedTeamsForComparison}
-                onChange={(e) => {
-                  const selected = Array.from(e.target.selectedOptions, option => option.value);
-                  setSelectedTeamsForComparison(selected);
-                }}
-                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent text-gray-900 bg-white"
-                size={Math.min(dashboardData.teams.length, 5)}
-              >
-                {dashboardData.teams.map((team) => (
-                  <option key={team.teamId} value={team.teamId}>
-                    {team.teamName} - Health: {formatHealthScore(team.overallHealth)}
-                  </option>
-                ))}
-              </select>
-              <p className="mt-1 text-sm text-gray-500">Hold Ctrl (Cmd on Mac) to select multiple teams</p>
+              <ComparisonTeamSelect
+                teams={dashboardData.teams}
+                selectedIds={selectedTeamsForComparison}
+                onChange={setSelectedTeamsForComparison}
+              />
             </div>
 
             {/* Comparison Table */}
@@ -1246,8 +1332,8 @@ export default function ManagerPage() {
                         const team = dashboardData.teams.find((t) => t.teamId === teamId);
                         return (
                           <td key={teamId} className="px-6 py-4 whitespace-nowrap">
-                            <span className={`px-3 py-1 rounded-lg font-bold ${team ? getHealthColor(team.overallHealth) : ''}`}>
-                              {team ? formatHealthScore(team.overallHealth) : 'N/A'}
+                            <span className={`px-3 py-1 rounded-lg font-bold ${team && team.hasScore !== false && Number.isFinite(team.overallHealth) ? getHealthColor(team.overallHealth) : 'bg-gray-100 text-gray-600'}`}>
+                              {team && team.hasScore !== false && Number.isFinite(team.overallHealth) ? formatHealthScore(team.overallHealth) : 'N/A'}
                             </span>
                           </td>
                         );

@@ -47,6 +47,12 @@ func (s *Service) GetTrendsForTeam(ctx context.Context, teamID string) (*TrendRe
 	return s.teamTrends(ctx, teamID, "")
 }
 
+// GetIndividualTrendsForTeam returns completed individual averages only.
+// Periods that have only post-workshop sessions are omitted.
+func (s *Service) GetIndividualTrendsForTeam(ctx context.Context, teamID string) (*TrendResult, error) {
+	return s.teamTrends(ctx, teamID, healthcheck.SurveyTypeIndividual)
+}
+
 // GetPostWorkshopTrendsForTeam returns completed post-workshop averages only.
 // Periods with no post-workshop session are omitted. A dimension with no score
 // in an included period is 0, which callers treat as absent because valid scores are 1–3.

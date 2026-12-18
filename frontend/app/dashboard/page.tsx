@@ -8,7 +8,6 @@ import { HEALTH_DIMENSIONS } from '@/lib/data';
 import { getHierarchyLevel, getUserPermissions } from '@/lib/org-config';
 import { LogOut, ChevronDown, BarChart3, LineChart as LineChartIcon, Users as UsersIcon, Activity, ClipboardList, LayoutGrid, List, Info, CheckCircle, Download, ListTodo, X } from 'lucide-react';
 import BrandMark from '@/components/BrandMark';
-import * as XLSX from 'xlsx';
 import { AlertCircle } from 'lucide-react';
 import { getTeamSubmissionStatus, getAssessmentPeriods, checkSurveyEligibility, TeamSubmissionStatus } from '@/lib/api/health-checks';
 import { API_BASE_URL } from '@/lib/api/client';
@@ -28,6 +27,7 @@ import {
   DashboardSubmission,
 } from '@/lib/dashboard/team-lead-metrics';
 import { createTeamLeadExport, teamLeadExportFileName } from '@/lib/dashboard/team-lead-export';
+import { downloadStyledWorkbook } from '@/lib/dashboard/styled-workbook';
 import DashboardControlRow from '@/components/dashboard/DashboardControlRow';
 import IndividualResponsesPanel from '@/components/dashboard/IndividualResponsesPanel';
 import DimensionTrendCards from '@/components/dashboard/DimensionTrendCards';
@@ -78,6 +78,7 @@ export default function DashboardPage() {
   } | null>(null);
   const [submissionStatus, setSubmissionStatus] = useState<TeamSubmissionStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [accessDenied, setAccessDenied] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [responseView, setResponseView] = useState<'matrix' | 'cards'>('matrix');
   const [teamOptions, setTeamOptions] = useState<{id: string, name: string}[]>([]);
@@ -145,12 +146,16 @@ export default function DashboardPage() {
     const requestId = ++submissionRequest.current;
     setLoading(true);
     setError(null);
+    setAccessDenied(false);
     setSubmissions([]);
     try {
       const response = await authenticatedFetch(`${API_BASE_URL}/api/v1/teams/${forTeamId}/dashboard/individual-responses`);
       if (requestId !== submissionRequest.current) return;
       if (!response.ok) {
-        if (response.status >= 500) {
+        if (response.status === 403) {
+          setAccessDenied(true);
+          setError("You do not have access to this team's submissions.");
+        } else if (response.status >= 500) {
           setError('Unable to load dashboard data. Please refresh the page.');
         }
         setSubmissions([]);
@@ -398,7 +403,7 @@ export default function DashboardPage() {
           return data.actionItems;
         },
       });
-      XLSX.writeFile(workbook, teamLeadExportFileName(podName));
+      downloadStyledWorkbook(workbook, teamLeadExportFileName(podName));
     } catch (err) {
       console.error('Export failed:', err);
       setExportError('Export failed before the workbook was created. Nothing was downloaded.');
@@ -620,7 +625,7 @@ export default function DashboardPage() {
 
           {/* Tab Content */}
           <div className="p-6">
-            {activeTab !== 'distribution' && activeTab !== 'responses' && (
+            {!accessDenied && activeTab !== 'distribution' && activeTab !== 'responses' && (
               <DashboardControlRow
                 showScoreBands={activeTab === 'radar'}
                 showSurveyType={activeTab === 'radar'}
@@ -633,7 +638,7 @@ export default function DashboardPage() {
                 periodLabels={periodLabels}
               />
             )}
-            {activeTab === 'distribution' && (
+            {!accessDenied && activeTab === 'distribution' && (
               <>
                 <DashboardControlRow
                   spread
@@ -692,7 +697,7 @@ export default function DashboardPage() {
             ) : (
               <>
                 {/* Radar Chart Tab */}
-                {activeTab === 'radar' && (
+                {!accessDenied && activeTab === 'radar' && (
                   <div data-testid="radar-chart-section">
                     <h2 className="text-xl font-semibold text-gray-900 mb-4">Team Health Overview</h2>
                     <p className="sr-only" data-testid="radar-dimension-averages">
@@ -727,7 +732,7 @@ export default function DashboardPage() {
                 )}
 
                 {/* Distribution Tab */}
-                {activeTab === 'distribution' && (
+                {!accessDenied && activeTab === 'distribution' && (
                   <div data-testid="distribution-chart-section">
                     {distributionResult.rows.length > 0 ? (
                       <>
@@ -844,7 +849,7 @@ export default function DashboardPage() {
                   </div>
                 )}
 
-                {activeTab === 'responses' && (
+                {!accessDenied && activeTab === 'responses' && (
                   <IndividualResponsesPanel
                     groups={responseGroups}
                     periodControl={
@@ -871,7 +876,7 @@ export default function DashboardPage() {
 
 
                 {/* Trends Tab */}
-                {activeTab === 'trends' && (
+                {!accessDenied && activeTab === 'trends' && (
                   <div data-testid="trends-chart-section">
                     <div className="flex justify-between items-center mb-6">
                       <div>

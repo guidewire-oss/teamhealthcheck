@@ -380,7 +380,7 @@ func (h *TeamDashboardHandler) GetIndividualResponses(c *gin.Context) {
 // @Tags Team Dashboard
 // @Produce json
 // @Param teamId path string true "Team ID"
-// @Param surveyType query string false "post_workshop returns only completed post-workshop periods"
+// @Param surveyType query string false "Empty mixes completed survey types. individual returns only completed individual periods. post_workshop returns only completed post-workshop periods."
 // @Success 200 {object} dto.TrendData
 // @Failure 400 {object} dto.ErrorResponse "Team ID is required"
 // @Failure 500 {object} dto.ErrorResponse "Failed to fetch trend data"
@@ -405,10 +405,11 @@ func (h *TeamDashboardHandler) GetTrends(c *gin.Context) {
 	var result *trends.TrendResult
 	var err error
 	switch c.Query("surveyType") {
-	case "", "individual":
-		// An empty value keeps the historical mixed series. The dashboard asks
-		// for post_workshop explicitly when it wants workshop scores only.
+	case "":
+		// An empty value keeps the historical mixed series.
 		result, err = h.trendsService.GetTrendsForTeam(ctx, teamID)
+	case "individual":
+		result, err = h.trendsService.GetIndividualTrendsForTeam(ctx, teamID)
 	case "post_workshop":
 		result, err = h.trendsService.GetPostWorkshopTrendsForTeam(ctx, teamID)
 	default:
