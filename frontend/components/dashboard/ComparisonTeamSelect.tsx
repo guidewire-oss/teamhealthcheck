@@ -213,7 +213,10 @@ export default function ComparisonTeamSelect({ teams, selectedIds, onChange }: C
             type="search"
             role="combobox"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setOpen(true);
+            }}
             onFocus={openFromSearch}
             onClick={openFromSearch}
             onKeyDown={onSearchKeyDown}

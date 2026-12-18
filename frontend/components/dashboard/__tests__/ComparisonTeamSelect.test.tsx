@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import ComparisonTeamSelect, { type ComparisonTeamOption } from '@/components/dashboard/ComparisonTeamSelect';
@@ -29,6 +29,20 @@ function selection() {
 async function openList(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('combobox', { name: 'Search teams' }));
   return screen.findByTestId('comparison-team-listbox');
+}
+
+async function tabTo(user: ReturnType<typeof userEvent.setup>, label: string) {
+  const target = screen.getByLabelText(label);
+  const seen: string[] = [];
+  for (let step = 0; step < 12; step += 1) {
+    if (document.activeElement === target) return target;
+    const active = document.activeElement;
+    seen.push(active instanceof HTMLElement
+      ? active.getAttribute('aria-label') || active.getAttribute('data-testid') || active.tagName
+      : 'none');
+    await user.tab();
+  }
+  throw new Error(`Tab did not reach ${label}. Focus visited: ${seen.join(' -> ')}`);
 }
 
 describe('comparison team selector', () => {
@@ -172,6 +186,39 @@ describe('comparison team selector', () => {
     expect(screen.getByLabelText('Remove Beta')).not.toHaveFocus();
   });
 
+  it('moves focus to the next chip when Remove is activated with the keyboard', async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    await openList(user);
+    await user.click(screen.getByTestId('comparison-option-alpha'));
+    await user.click(screen.getByTestId('comparison-option-beta'));
+
+    const removeAlpha = await tabTo(user, 'Remove Alpha');
+    expect(removeAlpha).toHaveFocus();
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => expect(screen.getByLabelText('Remove Beta')).toHaveFocus());
+    expect(screen.queryByLabelText('Remove Alpha')).not.toBeInTheDocument();
+    expect(selection()).toBe('beta');
+    expect(screen.getByTestId('comparison-selected-count')).toHaveTextContent('1 selected');
+  });
+
+  it('returns focus to the search field when the last chip is removed with the keyboard', async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    await openList(user);
+    await user.click(screen.getByTestId('comparison-option-alpha'));
+
+    const removeAlpha = await tabTo(user, 'Remove Alpha');
+    expect(removeAlpha).toHaveFocus();
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Search teams' })).toHaveFocus());
+    expect(selection()).toBe('');
+    expect(screen.queryByTestId('comparison-selected-chips')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Remove Alpha')).not.toBeInTheDocument();
+  });
+
   it('moves through options with the keyboard, toggles with Space, and Escape returns to the trigger', async () => {
     const user = userEvent.setup();
     render(<Harness />);
@@ -196,6 +243,30 @@ describe('comparison team selector', () => {
     expect(screen.getByRole('combobox', { name: 'Search teams' })).toHaveFocus();
     expect(screen.queryByTestId('comparison-team-listbox')).not.toBeInTheDocument();
     expect(selection()).toBe('alpha,beta');
+  });
+
+  it('reopens the list when typing after Escape and keeps the existing selection', async () => {
+    const user = userEvent.setup();
+    render(<Harness initial={['alpha']} />);
+    const search = screen.getByRole('combobox', { name: 'Search teams' });
+    await user.click(search);
+    expect(await screen.findByTestId('comparison-team-listbox')).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('comparison-team-listbox')).not.toBeInTheDocument();
+    expect(search).toHaveFocus();
+    expect(search).toHaveAttribute('aria-expanded', 'false');
+
+    await user.keyboard('eta');
+    expect(search).toHaveValue('eta');
+    expect(search).toHaveAttribute('aria-expanded', 'true');
+    const list = await screen.findByTestId('comparison-team-listbox');
+    expect(within(list).getByTestId('comparison-option-beta')).toBeInTheDocument();
+    expect(within(list).queryByTestId('comparison-option-alpha')).not.toBeInTheDocument();
+    expect(within(list).queryByTestId('comparison-option-delta')).not.toBeInTheDocument();
+    expect(selection()).toBe('alpha');
+    expect(screen.getByLabelText('Remove Alpha')).toBeInTheDocument();
+    expect(screen.getByTestId('comparison-selected-count')).toHaveTextContent('1 selected');
   });
 
   it('does not select a disabled team from a click or from Select all', async () => {

@@ -974,6 +974,25 @@ describe('Team Lead dashboard access denied', () => {
     expect(await screen.findByTestId('actions-tab-panel')).toBeInTheDocument();
   });
 
+  it('hides export after a 403 and does not start an export request', async () => {
+    const calls: string[] = [];
+    vi.mocked(authenticatedFetch).mockImplementation((url: RequestInfo) => {
+      const target = String(url);
+      calls.push(target);
+      if (target.includes('/dashboard/individual-responses')) {
+        return Promise.resolve({ ok: false, status: 403, json: async () => ({}) });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+    });
+    render(<DashboardPage />);
+
+    expect(await screen.findByTestId('dashboard-error-banner')).toHaveTextContent(denied);
+    expect(screen.queryByTestId('export-excel-btn')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /export to excel/i })).not.toBeInTheDocument();
+    expect(calls.filter((target) => target.includes('/dashboard/individual-responses'))).toHaveLength(1);
+    expect(calls.some((target) => target.includes('/action-items'))).toBe(false);
+  });
+
   it('drops the previous team when the next team is denied, ignores a late success, and restores access on return', async () => {
     let releaseAlpha: () => void = () => {};
     let alphaCalls = 0;
@@ -1005,6 +1024,7 @@ describe('Team Lead dashboard access denied', () => {
     render(<DashboardPage />);
     await user.selectOptions(await screen.findByTestId('team-selector'), 'team-b');
     expect(await screen.findByTestId('dashboard-error-banner')).toHaveTextContent(denied);
+    expect(screen.queryByTestId('export-excel-btn')).not.toBeInTheDocument();
     absentEmptyCopy();
 
     releaseAlpha();
@@ -1016,6 +1036,7 @@ describe('Team Lead dashboard access denied', () => {
     expect(await screen.findByText('Alpha Only')).toBeInTheDocument();
     expect(screen.queryByText('Alpha Late')).not.toBeInTheDocument();
     expect(screen.queryByTestId('dashboard-error-banner')).not.toBeInTheDocument();
+    expect(screen.getByTestId('export-excel-btn')).toBeInTheDocument();
   });
 
   it('keeps an authorized empty response and a 404 out of the access-denied state', async () => {
@@ -1034,11 +1055,13 @@ describe('Team Lead dashboard access denied', () => {
     const { unmount } = render(<DashboardPage />);
     expect(await screen.findByText('No health data available')).toBeInTheDocument();
     expect(screen.queryByText(denied)).not.toBeInTheDocument();
+    expect(screen.getByTestId('export-excel-btn')).toBeInTheDocument();
     unmount();
 
     vi.mocked(authenticatedFetch).mockResolvedValue({ ok: false, status: 500, json: async () => ({}) });
     render(<DashboardPage />);
     expect(await screen.findByTestId('dashboard-error-banner')).toHaveTextContent('Unable to load dashboard data. Please refresh the page.');
     expect(screen.queryByText(denied)).not.toBeInTheDocument();
+    expect(screen.getByTestId('export-excel-btn')).toBeInTheDocument();
   });
 });

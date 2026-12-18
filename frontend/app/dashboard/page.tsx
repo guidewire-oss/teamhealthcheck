@@ -376,7 +376,7 @@ export default function DashboardPage() {
       : { backgroundColor: '#FEE2E2', color: '#991B1B' };
 
   const handleExportToExcel = async () => {
-    if (!teamId) return;
+    if (!teamId || accessDenied) return;
     const podName = teamName || teamOptions.find((team) => team.id === teamId)?.name || teamId;
     const settings = {
       podName,
@@ -531,7 +531,7 @@ export default function DashboardPage() {
       <div className="container mx-auto px-4 py-8">
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-xl font-semibold text-gray-900">Team Health Overview</h2>
-          {userPermissions.canExportData && teamId && (
+          {userPermissions.canExportData && teamId && !accessDenied && (
             <div className="flex flex-col items-stretch gap-2 sm:items-end">
               <button
                 data-testid="export-excel-btn"

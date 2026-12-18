@@ -155,7 +155,8 @@ export function fillXfIndexes(styles: ParsedStyles, rgb: string): number[] {
 }
 
 export function parseCells(sheetXml: string): SheetCell[] {
-  return [...sheetXml.matchAll(/<c\b([^>]*)(?:\/>|>([\s\S]*?)<\/c>)/g)].map((match) => {
+  // Attribute text must stop before "/>" so a blank self-closing cell is not merged with the next cell.
+  return [...sheetXml.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)].map((match) => {
     const attrs = match[1];
     const ref = attrs.match(/\br="([A-Z]+)(\d+)"/);
     const letters = ref?.[1] ?? 'A';
