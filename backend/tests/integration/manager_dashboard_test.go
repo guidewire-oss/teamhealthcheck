@@ -332,6 +332,100 @@ var _ = Describe("Integration: Manager Dashboard API", func() {
 				team := teams[0].(map[string]interface{})
 				Expect(team["teamName"]).To(Equal("Manager 3 Team"))
 			})
+
+			It("should serialize current health-check opt-in for every supervised team, including teams without submissions", func() {
+				_, err := db.Exec(`
+					INSERT INTO users (id, username, email, full_name, hierarchy_level_id)
+					VALUES ('int_opt_mgr', 'int_opt_mgr', 'int_opt_mgr@test.com', 'Opt Manager', 'level-3')
+				`)
+				Expect(err).NotTo(HaveOccurred())
+
+				_, err = db.Exec(`
+					INSERT INTO teams (id, name, team_lead_id, health_check_enabled)
+					VALUES
+						('int_opt_in', 'Opted In Squad', 'int_opt_mgr', true),
+						('int_opt_silent', 'Opted In Silent', 'int_opt_mgr', true),
+						('int_opt_out', 'Opted Out Squad', 'int_opt_mgr', false)
+				`)
+				Expect(err).NotTo(HaveOccurred())
+
+				_, err = db.Exec(`
+					INSERT INTO team_supervisors (team_id, user_id, hierarchy_level_id, position)
+					VALUES
+						('int_opt_in', 'int_opt_mgr', 'level-3', 1),
+						('int_opt_silent', 'int_opt_mgr', 'level-3', 1),
+						('int_opt_out', 'int_opt_mgr', 'level-3', 1)
+				`)
+				Expect(err).NotTo(HaveOccurred())
+
+				_, err = db.Exec(`
+					INSERT INTO health_check_sessions (id, team_id, user_id, date, assessment_period, completed, survey_type)
+					VALUES
+						('int_opt_in_h1', 'int_opt_in', 'int_opt_mgr', '2026-03-01', '2026 H1', true, 'post_workshop'),
+						('int_opt_in_h2', 'int_opt_in', 'int_opt_mgr', '2025-10-01', '2025 H2', true, 'post_workshop'),
+						('int_opt_out_h2', 'int_opt_out', 'int_opt_mgr', '2025-10-01', '2025 H2', true, 'post_workshop')
+				`)
+				Expect(err).NotTo(HaveOccurred())
+
+				_, err = db.Exec(`
+					INSERT INTO health_check_responses (session_id, dimension_id, score, trend)
+					VALUES
+						('int_opt_in_h1', 'mission', 3, 'stable'),
+						('int_opt_in_h2', 'mission', 1, 'stable'),
+						('int_opt_out_h2', 'mission', 2, 'stable')
+				`)
+				Expect(err).NotTo(HaveOccurred())
+
+				fetch := func(rawURL string) map[string]interface{} {
+					req := httptest.NewRequest(http.MethodGet, rawURL, nil)
+					req.Header.Set("Authorization", "Bearer "+managerToken)
+					w := httptest.NewRecorder()
+					router.ServeHTTP(w, req)
+					Expect(w.Code).To(Equal(http.StatusOK))
+					var response map[string]interface{}
+					Expect(json.Unmarshal(w.Body.Bytes(), &response)).To(Succeed())
+					return response
+				}
+
+				period := fetch("/api/v1/managers/int_opt_mgr/teams/health?assessmentPeriod=2026+H1&surveyScope=post_workshop")
+				Expect(period["totalTeams"]).To(BeNumerically("==", 3))
+				periodTeams := period["teams"].([]interface{})
+				Expect(periodTeams).To(HaveLen(3))
+				periodIn := findTeamByName(periodTeams, "Opted In Squad")
+				periodSilent := findTeamByName(periodTeams, "Opted In Silent")
+				periodOut := findTeamByName(periodTeams, "Opted Out Squad")
+				Expect(periodIn["healthCheckEnabled"]).To(BeTrue())
+				Expect(periodIn["hasScore"]).To(BeTrue())
+				Expect(periodIn["overallHealth"]).To(BeNumerically("~", 3.0, 0.01))
+				Expect(periodIn["submissionCount"]).To(BeNumerically("==", 1))
+				Expect(periodSilent["healthCheckEnabled"]).To(BeTrue())
+				Expect(periodSilent["hasScore"]).To(BeFalse())
+				Expect(periodSilent["submissionCount"]).To(BeNumerically("==", 0))
+				Expect(periodOut["healthCheckEnabled"]).To(BeFalse())
+				Expect(periodOut["hasScore"]).To(BeFalse())
+				Expect(periodOut["submissionCount"]).To(BeNumerically("==", 0))
+
+				all := fetch("/api/v1/managers/int_opt_mgr/teams/health?surveyScope=post_workshop")
+				Expect(all["totalTeams"]).To(BeNumerically("==", 3))
+				allTeams := all["teams"].([]interface{})
+				allIn := findTeamByName(allTeams, "Opted In Squad")
+				allSilent := findTeamByName(allTeams, "Opted In Silent")
+				allOut := findTeamByName(allTeams, "Opted Out Squad")
+				Expect(allIn["healthCheckEnabled"]).To(BeTrue())
+				Expect(allIn["hasScore"]).To(BeTrue())
+				Expect(allIn["overallHealth"]).To(BeNumerically("~", 2.0, 0.01))
+				Expect(allSilent["healthCheckEnabled"]).To(BeTrue())
+				Expect(allSilent["hasScore"]).To(BeFalse())
+				Expect(allOut["healthCheckEnabled"]).To(BeFalse())
+				Expect(allOut["hasScore"]).To(BeTrue())
+				Expect(allOut["overallHealth"]).To(BeNumerically("~", 2.0, 0.01))
+
+				// The non-post-workshop response must also carry the flag explicitly.
+				plain := fetch("/api/v1/managers/int_opt_mgr/teams/health")
+				plainTeams := plain["teams"].([]interface{})
+				Expect(findTeamByName(plainTeams, "Opted In Silent")["healthCheckEnabled"]).To(BeTrue())
+				Expect(findTeamByName(plainTeams, "Opted Out Squad")["healthCheckEnabled"]).To(BeFalse())
+			})
 		})
 	})
 

@@ -297,7 +297,6 @@ var _ = Describe("E2E: Survey Autosave", Label("e2e"), func() {
 			By("Reopening the survey page directly")
 			_, err = page.Goto(frontendURL + "/survey")
 			Expect(err).NotTo(HaveOccurred())
-			dismissOnboardingIfVisible(page)
 
 			By("Verifying survey starts fresh (no draft banner)")
 			err = page.Locator("text=Mission").WaitFor(playwright.LocatorWaitForOptions{

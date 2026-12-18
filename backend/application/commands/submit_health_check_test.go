@@ -78,8 +78,14 @@ func (f *fakeHealthCheckRepository) Delete(context.Context, string) error { retu
 func (f *fakeHealthCheckRepository) FindTeamHealthByManager(context.Context, string, string) ([]healthcheck.TeamHealthSummary, error) {
 	return nil, nil
 }
+func (f *fakeHealthCheckRepository) FindPostWorkshopTeamHealthByManager(context.Context, string, string) ([]healthcheck.TeamHealthSummary, error) {
+	return nil, nil
+}
 func (f *fakeHealthCheckRepository) FindAggregatedDimensionsByManager(context.Context, string, string) ([]healthcheck.DimensionSummary, error) {
 	return nil, nil
+}
+func (f *fakeHealthCheckRepository) FindPostWorkshopRadarByManager(context.Context, string, string) (healthcheck.PostWorkshopRadar, error) {
+	return healthcheck.PostWorkshopRadar{}, nil
 }
 func (f *fakeHealthCheckRepository) GetTeamSubmissionStatus(context.Context, string, string) (*healthcheck.TeamSubmissionStatus, error) {
 	return nil, nil

@@ -11,10 +11,10 @@ import (
 	"time"
 
 	embeddedpostgres "github.com/fergusstrange/embedded-postgres"
+	"github.com/mxschmitt/playwright-go"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/onsi/gomega/gexec"
-	"github.com/mxschmitt/playwright-go"
 
 	"github.com/golang-migrate/migrate/v4"
 	migratePostgres "github.com/golang-migrate/migrate/v4/database/postgres"
@@ -501,34 +501,46 @@ var _ = AfterEach(func() {
 	// This runs after each It() block
 })
 
-// dismissOnboardingIfVisible closes the onboarding modal if it is showing.
-// Called after every login navigation so the modal never blocks test interactions.
-// Waits up to 2 seconds for the modal to appear (React may not have rendered it yet).
+// dismissOnboardingIfVisible closes the onboarding modal when the logged-in page shows it.
+// The modal is committed together with the page heading. A heading with no modal means this
+// session already dismissed onboarding. A spinner or empty document is still loading, not absence.
 func dismissOnboardingIfVisible(page playwright.Page) {
 	modal := page.Locator("[data-testid='onboarding-modal']")
-	// Wait briefly for the modal to appear — React renders it asynchronously after navigation.
-	// If it doesn't appear within 2s it's not shown for this user/session, so proceed.
-	err := modal.WaitFor(playwright.LocatorWaitForOptions{
-		State:   playwright.WaitForSelectorStateVisible,
-		Timeout: playwright.Float(2000),
-	})
-	if err != nil {
-		// Modal not shown — nothing to dismiss.
+	state := ""
+	Eventually(func() (string, error) {
+		value, err := page.Evaluate(`() => {
+			const modal = document.querySelector('[data-testid="onboarding-modal"]');
+			if (modal) return 'open';
+			const heading = document.querySelector('h1');
+			const text = heading ? heading.textContent || '' : '';
+			if (text.includes('Member Home') || text.includes('Manager Dashboard') || text.includes('Team Lead Dashboard')) {
+				return 'ready';
+			}
+			return 'loading';
+		}`, nil)
+		if err != nil {
+			return "", err
+		}
+		parsed, ok := value.(string)
+		if !ok {
+			return "", fmt.Errorf("onboarding readiness was %T", value)
+		}
+		state = parsed
+		return parsed, nil
+	}, 15*time.Second, 100*time.Millisecond).Should(BeElementOf("open", "ready"))
+
+	if state == "ready" {
 		return
 	}
-	btn := page.Locator("[data-testid='onboarding-dismiss-btn']")
-	btnVisible, _ := btn.IsVisible()
-	if btnVisible {
-		_ = btn.Click()
-	} else {
-		// Modal is on an earlier slide — click the close X button
-		_ = page.Locator("[data-testid='onboarding-close-btn']").Click()
-	}
-	// Wait for modal to disappear before returning
-	_ = modal.WaitFor(playwright.LocatorWaitForOptions{
+
+	closeButton := page.Locator("[data-testid='onboarding-close-btn']")
+	err := closeButton.Click()
+	Expect(err).NotTo(HaveOccurred())
+	err = modal.WaitFor(playwright.LocatorWaitForOptions{
 		State:   playwright.WaitForSelectorStateHidden,
-		Timeout: playwright.Float(3000),
+		Timeout: playwright.Float(5000),
 	})
+	Expect(err).NotTo(HaveOccurred())
 }
 
 // seedIsolatedTeamMembership puts userID on its own throwaway team so the user

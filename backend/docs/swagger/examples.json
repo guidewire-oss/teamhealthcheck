@@ -291,7 +291,8 @@
     "teamName": "Phoenix Squad",
     "overallHealth": "2.890909090909091",
     "submissionCount": "5",
-    "postWorkshopStatus": "pending"
+    "postWorkshopStatus": "pending",
+    "healthCheckEnabled": "true"
   },
   "DimensionSummary": {
     "dimensionId": "mission",
@@ -353,7 +354,8 @@
     "userId": "alice",
     "userName": "Alice Cooper",
     "date": "2026-09-08T10:21:33Z",
-    "surveyType": "individual"
+    "surveyType": "individual",
+    "assessmentPeriod": "2026 H2"
   },
   "IndividualDimensionResp": {
     "dimensionId": "mission",

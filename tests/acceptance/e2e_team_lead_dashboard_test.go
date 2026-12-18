@@ -1,12 +1,35 @@
 package acceptance_test
 
 import (
+	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mxschmitt/playwright-go"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
+
+// legacyHalfYearLabel is the display label for a stored "YYYY - 1st/2nd Half" period.
+// formatPeriodLabel, locked by frontend/lib/__tests__/assessment-period.test.ts, maps
+// "YYYY - 1st Half" to July–December of that year (H2 YYYY) and
+// "YYYY - 2nd Half" to January–June of the next year (H1 YYYY+1).
+func legacyHalfYearLabel(period string) string {
+	parts := strings.Split(period, " - ")
+	Expect(parts).To(HaveLen(2), "legacy period %q", period)
+	year, err := strconv.Atoi(parts[0])
+	Expect(err).NotTo(HaveOccurred())
+	switch parts[1] {
+	case "1st Half":
+		return fmt.Sprintf("H2 %d", year)
+	case "2nd Half":
+		return fmt.Sprintf("H1 %d", year+1)
+	default:
+		Fail("unsupported legacy period " + period)
+		return ""
+	}
+}
 
 var _ = Describe("E2E: Team Lead Dashboard", func() {
 	var (
@@ -131,6 +154,27 @@ var _ = Describe("E2E: Team Lead Dashboard", func() {
 		}
 	}
 
+	// Response Distribution and Individual Responses default to the current half-year.
+	// The seeded sessions stay on their stored legacy label, which is still a real option.
+	const teamLeadFixturePeriod = "2024 - 2nd Half"
+
+	selectFixturePeriod := func(page playwright.Page) {
+		By("Selecting the seeded assessment period")
+		periodFilter := page.Locator("[data-testid='period-filter']")
+		err := periodFilter.WaitFor(playwright.LocatorWaitForOptions{
+			State:   playwright.WaitForSelectorStateVisible,
+			Timeout: playwright.Float(10000),
+		})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = periodFilter.SelectOption(playwright.SelectOptionValues{
+			Values: &[]string{teamLeadFixturePeriod},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		selected, err := periodFilter.InputValue()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(selected).To(Equal(teamLeadFixturePeriod))
+	}
+
 	Describe("Radar Chart View", func() {
 		Context("when Team Lead views team health radar chart", func() {
 			It("should display radar chart with all 11 dimensions", func() {
@@ -190,6 +234,9 @@ var _ = Describe("E2E: Team Lead Dashboard", func() {
 					Timeout: playwright.Float(10000),
 				})
 				Expect(err).NotTo(HaveOccurred())
+
+				// Distribution follows one period and defaults to the current half, which has no seeded rows.
+				selectFixturePeriod(page)
 
 				// Verify test data exists in the database before waiting for UI
 				var sessionCount int
@@ -262,7 +309,10 @@ var _ = Describe("E2E: Team Lead Dashboard", func() {
 				})
 				Expect(err).NotTo(HaveOccurred())
 
-				responseCards := page.Locator("[data-testid='response-card']")
+				// Cards and matrix rows exist only for the selected period. The current half is empty.
+				selectFixturePeriod(page)
+
+				responseCards := page.Locator("[data-testid='responses-section'] [data-testid='response-card']")
 				err = responseCards.First().WaitFor(playwright.LocatorWaitForOptions{
 					State:   playwright.WaitForSelectorStateVisible,
 					Timeout: playwright.Float(10000),
@@ -289,6 +339,9 @@ var _ = Describe("E2E: Team Lead Dashboard", func() {
 				_ = responsesTab.Click()
 				time.Sleep(1 * time.Second)
 
+				// The Matrix/Cards row is hidden while the selected period has no responses.
+				selectFixturePeriod(page)
+
 				By("Switching to Cards view")
 				cardsButton := page.Locator("[data-testid='cards-view-btn']")
 				err = cardsButton.Click()
@@ -310,39 +363,79 @@ var _ = Describe("E2E: Team Lead Dashboard", func() {
 	Describe("Trends Tab", func() {
 		Context("when Team Lead views trends over time", func() {
 			BeforeEach(func() {
-				// Clean up any existing trend sessions to ensure fresh data
-				_, _ = db.Exec(`DELETE FROM health_check_responses WHERE session_id IN ('e2e_trend_h1', 'e2e_trend_h2')`)
-				_, _ = db.Exec(`DELETE FROM health_check_sessions WHERE id IN ('e2e_trend_h1', 'e2e_trend_h2')`)
-
-				// Insert historical data for trend visualization
+				// These two ids belong to this context. Delete then insert so a previous
+				// individual row with the same id cannot survive via ON CONFLICT DO NOTHING.
+				// Dates are submission dates. The stored assessment periods are the legacy
+				// labels: "2022 - 1st Half" is H2 2022, and "2022 - 2nd Half" is H1 2023.
 				_, err := db.Exec(`
-					INSERT INTO health_check_sessions (id, team_id, user_id, date, assessment_period, completed) VALUES
-					('e2e_trend_h1', $1, 'e2e_member1', '2023-01-15', '2022 - 2nd Half', true),
-					('e2e_trend_h2', $1, 'e2e_member1', '2022-07-15', '2022 - 1st Half', true)
-					ON CONFLICT (id) DO NOTHING
+					DELETE FROM health_check_responses
+					WHERE session_id IN (
+						SELECT id FROM health_check_sessions
+						WHERE id IN ('e2e_tl_workshop_h1', 'e2e_tl_workshop_h2', 'e2e_trend_h1', 'e2e_trend_h2')
+							OR (team_id = $1 AND survey_type = 'post_workshop' AND assessment_period IN ('2022 - 1st Half', '2022 - 2nd Half'))
+					)
+				`, testTeamID)
+				Expect(err).NotTo(HaveOccurred())
+				_, err = db.Exec(`
+					DELETE FROM health_check_sessions
+					WHERE id IN ('e2e_tl_workshop_h1', 'e2e_tl_workshop_h2', 'e2e_trend_h1', 'e2e_trend_h2')
+						OR (team_id = $1 AND survey_type = 'post_workshop' AND assessment_period IN ('2022 - 1st Half', '2022 - 2nd Half'))
+				`, testTeamID)
+				Expect(err).NotTo(HaveOccurred())
+
+				_, err = db.Exec(`
+					INSERT INTO health_check_sessions (id, team_id, user_id, date, assessment_period, survey_type, completed) VALUES
+					('e2e_tl_workshop_h1', $1, 'e2e_member1', '2023-01-15', '2022 - 2nd Half', 'post_workshop', true),
+					('e2e_tl_workshop_h2', $1, 'e2e_member1', '2022-07-15', '2022 - 1st Half', 'post_workshop', true)
 				`, testTeamID)
 				Expect(err).NotTo(HaveOccurred(), "Failed to insert trend sessions")
 
 				_, err = db.Exec(`
 					INSERT INTO health_check_responses (session_id, dimension_id, score, trend, comment) VALUES
-					('e2e_trend_h1', 'mission', 1, 'declining', 'Was unclear'),
-					('e2e_trend_h1', 'value', 1, 'declining', 'Low value'),
-					('e2e_trend_h1', 'speed', 1, 'declining', 'Very slow'),
-					('e2e_trend_h2', 'mission', 2, 'improving', 'Getting better'),
-					('e2e_trend_h2', 'value', 2, 'improving', 'More value'),
-					('e2e_trend_h2', 'speed', 2, 'improving', 'Faster now')
-					ON CONFLICT DO NOTHING
+					('e2e_tl_workshop_h1', 'mission', 1, 'declining', 'Was unclear'),
+					('e2e_tl_workshop_h1', 'value', 1, 'declining', 'Low value'),
+					('e2e_tl_workshop_h1', 'speed', 1, 'declining', 'Very slow'),
+					('e2e_tl_workshop_h2', 'mission', 2, 'improving', 'Getting better'),
+					('e2e_tl_workshop_h2', 'value', 2, 'improving', 'More value'),
+					('e2e_tl_workshop_h2', 'speed', 2, 'improving', 'Faster now')
 				`)
 				Expect(err).NotTo(HaveOccurred(), "Failed to insert trend responses")
 			})
+
+			selectTrendsSubview := func(page playwright.Page, view string) {
+				testID := "trends-dimensions-btn"
+				label := "By Dimension"
+				if view == "overview" {
+					testID = "trends-overview-btn"
+					label = "Overview"
+				}
+				By("Selecting the " + label + " trends subview")
+				button := page.Locator("[data-testid='" + testID + "']")
+				err := button.WaitFor(playwright.LocatorWaitForOptions{
+					State:   playwright.WaitForSelectorStateVisible,
+					Timeout: playwright.Float(10000),
+				})
+				Expect(err).NotTo(HaveOccurred())
+				err = button.Click()
+				Expect(err).NotTo(HaveOccurred())
+				Eventually(func() (string, error) {
+					return button.GetAttribute("aria-pressed")
+				}, 5*time.Second, 200*time.Millisecond).Should(Equal("true"))
+			}
 
 			It("should display line chart showing health trends across periods", func() {
 				page, err := browser.NewPage()
 				Expect(err).NotTo(HaveOccurred())
 				defer page.Close()
 
-				By("Logging in as Team Lead")
+				By("Logging in as Team Lead and selecting the fixture team")
 				loginAsTeamLead(page)
+				teamSelector := page.Locator("[data-testid='team-selector']")
+				if visible, _ := teamSelector.IsVisible(); visible {
+					selected, selectErr := teamSelector.InputValue()
+					Expect(selectErr).NotTo(HaveOccurred())
+					Expect(selected).To(Equal(testTeamID))
+				}
 
 				By("Clicking on Trends tab")
 				trendsTab := page.Locator("[data-testid='trends-tab']")
@@ -353,9 +446,7 @@ var _ = Describe("E2E: Team Lead Dashboard", func() {
 				Expect(err).NotTo(HaveOccurred())
 				err = trendsTab.Click()
 				Expect(err).NotTo(HaveOccurred())
-				time.Sleep(1 * time.Second)
 
-				By("Verifying trends section is displayed")
 				trendsSection := page.Locator("[data-testid='trends-chart-section']")
 				err = trendsSection.WaitFor(playwright.LocatorWaitForOptions{
 					State:   playwright.WaitForSelectorStateVisible,
@@ -363,18 +454,89 @@ var _ = Describe("E2E: Team Lead Dashboard", func() {
 				})
 				Expect(err).NotTo(HaveOccurred())
 
-				// The trends tab now defaults to "dimensions" view (sparkline cards)
-				// Wait for content to render - could be chart, sparklines, or "no data" message
-				// Give extra time for data fetching and rendering
-				time.Sleep(3 * time.Second)
+				selectTrendsSubview(page, "dimensions")
 
-				// Check that the trends section has some content rendered
-				// We don't need to be too specific about what - just verify it's not empty
-				hasContent, err := trendsSection.Evaluate("el => el.children.length > 0", nil)
+				By("Verifying By Dimension draws a line for mission across the two half-year periods")
+				missionLine := trendsSection.Locator("[data-testid='dimension-trend-mission'] .recharts-line-curve")
+				Eventually(func() (int, error) {
+					return missionLine.Count()
+				}, 10*time.Second, 250*time.Millisecond).Should(BeNumerically(">", 0))
+				valueLine := trendsSection.Locator("[data-testid='dimension-trend-value'] .recharts-line-curve")
+				Eventually(func() (int, error) {
+					return valueLine.Count()
+				}, 5*time.Second, 250*time.Millisecond).Should(BeNumerically(">", 0))
+
+				selectTrendsSubview(page, "overview")
+
+				By("Verifying Overview draws grouped bars for the stored half-year periods")
+				overviewBars := trendsSection.Locator("[data-testid='manager-period-bars'] .recharts-bar-rectangle")
+				Eventually(func() (int, error) {
+					return overviewBars.Count()
+				}, 10*time.Second, 250*time.Millisecond).Should(BeNumerically(">", 0))
+				overviewLines, err := trendsSection.Locator("[data-testid='manager-period-bars'] .recharts-line-curve").Count()
 				Expect(err).NotTo(HaveOccurred())
-				Expect(hasContent).To(BeTrue(), "Trends section should have content rendered")
+				Expect(overviewLines).To(Equal(0))
+				missionCards, err := trendsSection.Locator("[data-testid='dimension-trend-mission']").Count()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(missionCards).To(Equal(0))
+				h2Of2022 := legacyHalfYearLabel("2022 - 1st Half")
+				h1Of2023 := legacyHalfYearLabel("2022 - 2nd Half")
+				Expect(h2Of2022).To(Equal("H2 2022"))
+				Expect(h1Of2023).To(Equal("H1 2023"))
+				bars := page.Locator("[data-testid='manager-period-bars']")
+				for _, label := range []string{h2Of2022, h1Of2023} {
+					Eventually(func() bool {
+						visible, _ := bars.GetByText(label).IsVisible()
+						return visible
+					}, 5*time.Second, 250*time.Millisecond).Should(BeTrue(), "Overview should show %s", label)
+				}
+				individualLabel := legacyHalfYearLabel("2024 - 2nd Half")
+				individualCount, err := bars.GetByText(individualLabel).Count()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(individualCount).To(Equal(0))
+			})
 
-				GinkgoWriter.Printf("Trends chart section displayed successfully\n")
+			It("should show no trend line or bars when only individual sessions exist", func() {
+				_, err := db.Exec(`DELETE FROM health_check_responses WHERE session_id IN ('e2e_tl_workshop_h1', 'e2e_tl_workshop_h2')`)
+				Expect(err).NotTo(HaveOccurred())
+				_, err = db.Exec(`DELETE FROM health_check_sessions WHERE id IN ('e2e_tl_workshop_h1', 'e2e_tl_workshop_h2')`)
+				Expect(err).NotTo(HaveOccurred())
+
+				page, err := browser.NewPage()
+				Expect(err).NotTo(HaveOccurred())
+				defer page.Close()
+
+				By("Logging in as Team Lead against individual sessions only")
+				loginAsTeamLead(page)
+
+				trendsTab := page.Locator("[data-testid='trends-tab']")
+				err = trendsTab.WaitFor(playwright.LocatorWaitForOptions{
+					State:   playwright.WaitForSelectorStateVisible,
+					Timeout: playwright.Float(10000),
+				})
+				Expect(err).NotTo(HaveOccurred())
+				err = trendsTab.Click()
+				Expect(err).NotTo(HaveOccurred())
+
+				selectTrendsSubview(page, "dimensions")
+				Eventually(func() bool {
+					message := page.Locator("[data-testid='trends-chart-section']").GetByText("No trend data available")
+					visible, _ := message.IsVisible()
+					return visible
+				}, 10*time.Second, 250*time.Millisecond).Should(BeTrue())
+				dimensionLines, err := page.Locator("[data-testid='trends-chart-section'] .recharts-line-curve").Count()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(dimensionLines).To(Equal(0))
+
+				selectTrendsSubview(page, "overview")
+				Eventually(func() bool {
+					message := page.Locator("[data-testid='trends-chart-section']").GetByText("No post-workshop trend data for this team")
+					visible, _ := message.IsVisible()
+					return visible
+				}, 10*time.Second, 250*time.Millisecond).Should(BeTrue())
+				overviewBars, err := page.Locator("[data-testid='manager-period-bars'] .recharts-bar-rectangle").Count()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(overviewBars).To(Equal(0))
 			})
 		})
 	})
@@ -438,9 +600,11 @@ var _ = Describe("E2E: Team Lead Dashboard", func() {
 				err = responsesTab.Click()
 				Expect(err).NotTo(HaveOccurred())
 
+				selectFixturePeriod(page)
+
 				By("Waiting for response cards to load")
 				Eventually(func() bool {
-					cards := page.Locator("[data-testid='response-card']")
+					cards := page.Locator("[data-testid='responses-section'] [data-testid='response-card']")
 					count, _ := cards.Count()
 					return count > 0
 				}, 15*time.Second, 500*time.Millisecond).Should(BeTrue(), "Response cards should load")

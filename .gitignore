@@ -256,3 +256,6 @@ scripts/dev-*-fake/
 .claude-session-head
 backend/response.json
 .DS_Store
+
+# Local Claude progress log — never commit
+[cC][lL][aA][uU][dD][eE]-[pP][rR][oO][gG][rR][eE][sS][sS].[mM][dD]

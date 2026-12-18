@@ -30,11 +30,12 @@ func NewManagerHandler(healthCheckRepo healthcheck.Repository, trendsService *tr
 // GetManagerTeamsHealth handles GET /api/v1/managers/:managerId/teams/health
 //
 // @Summary Get team health for manager
-// @Description Returns a health summary for every team supervised by the given manager, optionally narrowed to one assessment period via a query parameter. Each team summary includes its submission count, overall health score, per-dimension averages with response counts, and post-workshop survey status. Access requires a manager-or-above role; the caller may view their own data, and callers with a director-or-above role (level-2 or level-1) may also view any other manager's data.
+// @Description Returns a health summary for every team supervised by the given manager, optionally narrowed to one assessment period via a query parameter. Each team summary includes its submission count, overall health score, per-dimension averages with response counts, post-workshop survey status, and current health-check opt-in (healthCheckEnabled). Opt-in is the team's health_check_enabled flag and does not change with the assessment period or survey scope. A null flag means opt-in was not supplied. Access requires a manager-or-above role; the caller may view their own data, and callers with a director-or-above role (level-2 or level-1) may also view any other manager's data.
 // @Tags Managers
 // @Produce json
 // @Param managerId path string true "Manager ID"
 // @Param assessmentPeriod query string false "Filter by assessment period"
+// @Param surveyScope query string false "post_workshop limits scores and submission counts to completed post-workshop sessions"
 // @Success 200 {object} dto.ManagerTeamsHealthResponse
 // @Failure 400 {object} dto.ErrorResponse "Manager ID is required"
 // @Failure 500 {object} dto.ErrorResponse "Database query failed"
@@ -51,12 +52,18 @@ func (h *ManagerHandler) GetManagerTeamsHealth(c *gin.Context) {
 	}
 
 	assessmentPeriod := c.Query("assessmentPeriod") // Optional filter
+	surveyScope := c.Query("surveyScope")
 
 	// Record manager dashboard view
 	telemetry.RecordManagerDashboardView(ctx, managerID, "teams_health")
 
-	// Use repository to fetch aggregated team health data
-	teamSummaries, err := h.healthCheckRepo.FindTeamHealthByManager(ctx, managerID, assessmentPeriod)
+	var teamSummaries []healthcheck.TeamHealthSummary
+	var err error
+	if surveyScope == healthcheck.SurveyTypePostWorkshop {
+		teamSummaries, err = h.healthCheckRepo.FindPostWorkshopTeamHealthByManager(ctx, managerID, assessmentPeriod)
+	} else {
+		teamSummaries, err = h.healthCheckRepo.FindTeamHealthByManager(ctx, managerID, assessmentPeriod)
+	}
 	if err != nil {
 		dto.RespondErrorWithDetails(c, http.StatusInternalServerError, "Database query failed", err.Error())
 		return
@@ -79,8 +86,11 @@ func (h *ManagerHandler) GetManagerTeamsHealth(c *gin.Context) {
 			TeamName:           summary.TeamName,
 			SubmissionCount:    summary.SubmissionCount,
 			OverallHealth:      summary.OverallHealth,
+			HasScore:           summary.HasScore,
+			SubmittedAt:        summary.SubmittedAt,
 			Dimensions:         dimensions,
 			PostWorkshopStatus: summary.PostWorkshopStatus,
+			HealthCheckEnabled: summary.HealthCheckEnabled,
 		}
 	}
 
@@ -103,6 +113,7 @@ func (h *ManagerHandler) GetManagerTeamsHealth(c *gin.Context) {
 // @Produce json
 // @Param managerId path string true "Manager ID"
 // @Param assessmentPeriod query string false "Filter by assessment period"
+// @Param surveyScope query string false "post_workshop uses completed post-workshop sessions only, with equal pod weight and equal period weight"
 // @Success 200 {object} dto.ManagerRadarResponse
 // @Failure 400 {object} dto.ErrorResponse "Manager ID is required"
 // @Failure 500 {object} dto.ErrorResponse "Database query failed"
@@ -121,6 +132,16 @@ func (h *ManagerHandler) GetManagerAggregatedRadar(c *gin.Context) {
 
 	// Record manager dashboard view
 	telemetry.RecordManagerDashboardView(ctx, managerID, "radar")
+
+	if c.Query("surveyScope") == healthcheck.SurveyTypePostWorkshop {
+		radar, err := h.healthCheckRepo.FindPostWorkshopRadarByManager(ctx, managerID, assessmentPeriod)
+		if err != nil {
+			dto.RespondErrorWithDetails(c, http.StatusInternalServerError, "Database query failed", err.Error())
+			return
+		}
+		dto.RespondSuccess(c, http.StatusOK, postWorkshopRadarResponse(managerID, assessmentPeriod, radar))
+		return
+	}
 
 	// Use repository to fetch aggregated dimension scores
 	dimensionSummaries, err := h.healthCheckRepo.FindAggregatedDimensionsByManager(ctx, managerID, assessmentPeriod)
@@ -145,7 +166,42 @@ func (h *ManagerHandler) GetManagerAggregatedRadar(c *gin.Context) {
 		AssessmentPeriod: assessmentPeriod,
 	}
 
-	dto.RespondSuccess(c, http.StatusOK, response)
+	dto.RespondSuccess(c, http.StatusOK, response.EmptyRadarArrays())
+}
+
+func postWorkshopRadarResponse(managerID, assessmentPeriod string, radar healthcheck.PostWorkshopRadar) dto.ManagerRadarResponse {
+	dimensions := make([]dto.DimensionSummary, len(radar.Dimensions))
+	for i, summary := range radar.Dimensions {
+		dimensions[i] = dto.DimensionSummary{
+			DimensionID:   summary.DimensionID,
+			AvgScore:      summary.AvgScore,
+			ResponseCount: summary.ResponseCount,
+		}
+	}
+	periods := make([]dto.RadarPeriodGroup, len(radar.Periods))
+	for i, period := range radar.Periods {
+		pods := make([]dto.RadarCompletedPod, len(period.Pods))
+		for j, pod := range period.Pods {
+			pods[j] = dto.RadarCompletedPod{TeamID: pod.TeamID, TeamName: pod.TeamName, HasScore: pod.HasScore}
+		}
+		periods[i] = dto.RadarPeriodGroup{Period: period.Period, Pods: pods}
+	}
+	duplicates := make([]dto.DuplicateWorkshop, len(radar.DuplicateWorkshops))
+	for i, duplicate := range radar.DuplicateWorkshops {
+		duplicates[i] = dto.DuplicateWorkshop{
+			TeamID:       duplicate.TeamID,
+			TeamName:     duplicate.TeamName,
+			Period:       duplicate.Period,
+			SessionCount: duplicate.SessionCount,
+		}
+	}
+	return dto.ManagerRadarResponse{
+		ManagerID:          managerID,
+		Dimensions:         dimensions,
+		AssessmentPeriod:   assessmentPeriod,
+		CompletedPeriods:   periods,
+		DuplicateWorkshops: duplicates,
+	}.EmptyRadarArrays()
 }
 
 // GetManagerTrends handles GET /api/v1/managers/:managerId/dashboard/trends

@@ -4,9 +4,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mxschmitt/playwright-go"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"github.com/mxschmitt/playwright-go"
 )
 
 var _ = Describe("E2E: Dimension Matrix View", Label("e2e"), func() {
@@ -161,6 +161,23 @@ var _ = Describe("E2E: Dimension Matrix View", Label("e2e"), func() {
 			Timeout: playwright.Float(5000),
 		})
 		Expect(err).NotTo(HaveOccurred())
+
+		// The responses panel defaults to the current half-year. These sessions are stored
+		// under the legacy label, and that label remains the option value.
+		By("Selecting the seeded assessment period")
+		periodFilter := page.Locator("[data-testid='responses-section'] [data-testid='period-filter']")
+		err = periodFilter.WaitFor(playwright.LocatorWaitForOptions{
+			State:   playwright.WaitForSelectorStateVisible,
+			Timeout: playwright.Float(10000),
+		})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = periodFilter.SelectOption(playwright.SelectOptionValues{
+			Values: &[]string{"2024 - 2nd Half"},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		selected, err := periodFilter.InputValue()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(selected).To(Equal("2024 - 2nd Half"))
 	}
 
 	Describe("Dimension matrix toggle", func() {
@@ -168,7 +185,7 @@ var _ = Describe("E2E: Dimension Matrix View", Label("e2e"), func() {
 			loginAndGoToResponses()
 
 			By("Verifying matrix table is visible by default")
-			matrixTable := page.Locator("table")
+			matrixTable := page.Locator("[data-testid='responses-section'] table")
 			Eventually(func() bool {
 				visible, _ := matrixTable.IsVisible()
 				return visible
@@ -222,7 +239,7 @@ var _ = Describe("E2E: Dimension Matrix View", Label("e2e"), func() {
 
 			// Matrix is default view, no need to switch
 			By("Verifying matrix is visible by default")
-			matrixTable := page.Locator("table")
+			matrixTable := page.Locator("[data-testid='responses-section'] table")
 			err := matrixTable.WaitFor(playwright.LocatorWaitForOptions{
 				State:   playwright.WaitForSelectorStateVisible,
 				Timeout: playwright.Float(5000),
@@ -248,7 +265,7 @@ var _ = Describe("E2E: Dimension Matrix View", Label("e2e"), func() {
 			// Browser may convert hex to rgb, so check for either format
 			styleLower := strings.ToLower(scoreStyle)
 			isGreen := strings.Contains(styleLower, "10b981") ||
-			           strings.Contains(styleLower, "rgb(16, 185, 129)")
+				strings.Contains(styleLower, "rgb(16, 185, 129)")
 			Expect(isGreen).To(BeTrue(), "Expected green color (hex or rgb format), got: %s", scoreStyle)
 
 			// Verify aria-label says "Green"
@@ -268,7 +285,7 @@ var _ = Describe("E2E: Dimension Matrix View", Label("e2e"), func() {
 			// Browser may convert hex to rgb, so check for either format (score 1 = #EF4444 or rgb(239, 68, 68))
 			speedStyleLower := strings.ToLower(speedStyle)
 			isRed := strings.Contains(speedStyleLower, "ef4444") ||
-			         strings.Contains(speedStyleLower, "rgb(239, 68, 68)")
+				strings.Contains(speedStyleLower, "rgb(239, 68, 68)")
 			Expect(isRed).To(BeTrue(), "Expected red color (hex or rgb format), got: %s", speedStyle)
 
 			speedLabel, err := speedScore.GetAttribute("aria-label")
