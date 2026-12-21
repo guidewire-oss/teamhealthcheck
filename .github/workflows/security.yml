@@ -37,13 +37,21 @@ jobs:
           # Fail on high or critical vulnerabilities
           fail-on-severity: high
           # Allow specific licenses commonly used in OSS.
-          allow-licenses: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, 0BSD
+          #
+          # LicenseRef-scancode-google-patent-license-golang is Google's
+          # standard Go patent grant. golang.org/x/* modules ship it as a
+          # PATENTS file next to LICENSE, so newer releases are reported as
+          # "BSD-3-Clause AND LicenseRef-scancode-google-patent-license-golang".
+          # Allowing the identifier approves exactly that expression; any other
+          # license change in those modules still fails the check.
+          allow-licenses: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, 0BSD, LicenseRef-scancode-google-patent-license-golang
           # github.com/swaggo/swag's detected license expression is
           # "Apache-2.0 AND CC-BY-3.0 AND MIT" (its own LICENSE file is plain
           # MIT; the CC-BY-3.0 component comes from vendored OpenAPI
-          # schema/example content, not code). Exempt only that package
-          # rather than allowing CC-BY-3.0 repository-wide.
-          allow-dependencies-licenses: pkg:golang/github.com/swaggo/swag
+          # schema/example content, not code). Exempt only that package, and
+          # only the verified version, so a bump is re-reviewed rather than
+          # silently inheriting the exemption.
+          allow-dependencies-licenses: pkg:golang/github.com/swaggo/swag@v1.16.6
 
   # =============================================================================
   # Container Image Scanning (on releases)
