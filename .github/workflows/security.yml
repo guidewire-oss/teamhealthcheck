@@ -43,7 +43,14 @@ jobs:
           # MIT; the CC-BY-3.0 component comes from vendored OpenAPI
           # schema/example content, not code). Exempt only that package
           # rather than allowing CC-BY-3.0 repository-wide.
-          allow-dependencies-licenses: pkg:golang/github.com/swaggo/swag
+          #
+          # golang.org/x/* modules ship Go's PATENTS file alongside LICENSE,
+          # so newer releases are reported as
+          # "BSD-3-Clause AND LicenseRef-scancode-google-patent-license-golang".
+          # The code is BSD-3-Clause; the extra term is Google's standard Go
+          # patent grant, the same one the Go toolchain carries. Exempt the
+          # module family rather than loosen allow-licenses repository-wide.
+          allow-dependencies-licenses: pkg:golang/github.com/swaggo/swag, pkg:golang/golang.org/x/crypto, pkg:golang/golang.org/x/mod, pkg:golang/golang.org/x/net, pkg:golang/golang.org/x/sync, pkg:golang/golang.org/x/sys, pkg:golang/golang.org/x/tools, pkg:golang/golang.org/x/text, pkg:golang/golang.org/x/arch, pkg:golang/golang.org/x/term, pkg:golang/golang.org/x/oauth2
 
   # =============================================================================
   # Container Image Scanning (on releases)
