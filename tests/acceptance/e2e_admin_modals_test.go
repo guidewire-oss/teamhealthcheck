@@ -190,15 +190,23 @@ var _ = Describe("E2E: Admin Modal Forms & Search/Filter", Label("e2e", "admin",
 				Expect(initialCount).To(BeNumerically(">", 0), "Should have users displayed")
 				GinkgoWriter.Printf("Initial user count: %d\n", initialCount)
 
+				// The search box is debounced (300ms) and then fetches a new
+				// page from the server, so the row count updates asynchronously.
+				// Poll for the new count instead of sleeping a fixed interval,
+				// which raced the fetch on slow CI runners.
+				userRowCount := func() int {
+					count, _ := page.Locator("[data-testid='user-row']").Count()
+					return count
+				}
+
 				By("Typing a search query to filter users")
 				err := searchInput.Fill("admin")
 				Expect(err).NotTo(HaveOccurred())
-				time.Sleep(500 * time.Millisecond)
 
 				By("Verifying filtered results")
-				filteredRows := page.Locator("[data-testid='user-row']")
-				filteredCount, _ := filteredRows.Count()
-				Expect(filteredCount).To(BeNumerically("<", initialCount), "Filtered list should have fewer users")
+				Eventually(userRowCount, 10*time.Second, 200*time.Millisecond).
+					Should(BeNumerically("<", initialCount), "Filtered list should have fewer users")
+				filteredCount := userRowCount()
 				Expect(filteredCount).To(BeNumerically(">", 0), "Should still show matching users")
 
 				GinkgoWriter.Printf("✅ User search filters results: %d → %d\n", initialCount, filteredCount)
@@ -206,11 +214,9 @@ var _ = Describe("E2E: Admin Modal Forms & Search/Filter", Label("e2e", "admin",
 				By("Clearing search should restore full list")
 				err = searchInput.Fill("")
 				Expect(err).NotTo(HaveOccurred())
-				time.Sleep(500 * time.Millisecond)
 
-				restoredRows := page.Locator("[data-testid='user-row']")
-				restoredCount, _ := restoredRows.Count()
-				Expect(restoredCount).To(Equal(initialCount))
+				Eventually(userRowCount, 10*time.Second, 200*time.Millisecond).
+					Should(Equal(initialCount), "Clearing search should restore the full list")
 
 				GinkgoWriter.Printf("✅ Clearing search restores full user list\n")
 			})
